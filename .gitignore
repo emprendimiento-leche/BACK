@@ -1,0 +1,30 @@
+# Agentes e instrucciones de Claude Code: copia local, nunca se sube
+.claude/
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+
+# Dependencias y compilados
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Cloudflare (estado local de D1 y secretos)
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+
+# Entorno
+.env
+.env.*
+!.env.example
+
+# Sistema y editor
+.DS_Store
+*.log
+.vscode/*
+!.vscode/extensions.json
+
+# Declaraciones generadas para FRONT
+types/

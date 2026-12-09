@@ -1,0 +1,28 @@
+import { Hono } from 'hono';
+import type { AppEnv } from './env.ts';
+import { dbMiddleware } from './lib/db.ts';
+import { AppError, onError } from './lib/errors.ts';
+import { auth } from './middleware/auth.ts';
+import { categoriasRoutes } from './modules/categorias/routes.ts';
+import { configuracionRoutes } from './modules/configuracion/routes.ts';
+import { meRoutes } from './modules/me/routes.ts';
+import { productosRoutes } from './modules/productos/routes.ts';
+import { proveedoresRoutes } from './modules/proveedores/routes.ts';
+
+// Rutas encadenadas: necesario para que `hc<AppType>` infiera el tipado RPC.
+const routes = new Hono<AppEnv>()
+  .basePath('/api/v1')
+  .onError(onError)
+  .notFound(() => {
+    throw new AppError('NOT_FOUND', 'Ruta no encontrada', 404);
+  })
+  .use(dbMiddleware)
+  .use(auth)
+  .route('/me', meRoutes)
+  .route('/configuracion', configuracionRoutes)
+  .route('/categorias', categoriasRoutes)
+  .route('/productos', productosRoutes)
+  .route('/proveedores', proveedoresRoutes);
+
+export const app = routes;
+export type AppType = typeof routes;
