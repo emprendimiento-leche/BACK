@@ -52,7 +52,7 @@ describe('auth', () => {
 
 describe('requireRole', () => {
   const ventas = { 'X-Dev-User': 'ventas@leche.local' };
-  const nuevo = { sku: 'X-1', nombre: 'X', unidad: 'kg', precioVenta: 100 };
+  const nuevo = { sku: 'X-1', nombre: 'X', unidad: 'unidad', precioVenta: 100 };
 
   it('ventas no puede crear productos (403)', async () => {
     const r = await llamar('/productos', { method: 'POST', json: nuevo, headers: ventas });

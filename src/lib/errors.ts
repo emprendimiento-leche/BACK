@@ -29,6 +29,10 @@ export function conflictFromDb(err: unknown): AppError | null {
     const campo = /UNIQUE constraint failed: (?:\w+\.)?(\w+)/.exec(msg)?.[1];
     return new AppError('CONFLICT', 'Ya existe un registro con ese valor', 409, { campo });
   }
+  // lotes.cantidad_actual fuera de [0, cantidad_inicial]: se descontó más de lo que hay.
+  if (msg.includes('lotes_cantidad_actual_check')) {
+    return new AppError('STOCK_INSUFICIENTE', 'No hay cantidad suficiente en el lote', 409);
+  }
   if (msg.includes('FOREIGN KEY constraint failed')) {
     return new AppError('CONFLICT', 'Referencia a un registro que no existe', 409);
   }

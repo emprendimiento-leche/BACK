@@ -1,6 +1,10 @@
 import { productos } from '@leche/db';
 import { eq } from 'drizzle-orm';
-import type { ProductoCreate, ProductoUpdate } from '../../contract/index.ts';
+import {
+  type ProductoCreate,
+  type ProductoUpdate,
+  stockMinimoCoherente,
+} from '../../contract/index.ts';
 import type { AuthUser, Db } from '../../env.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
 import { paginar } from '../../lib/page.ts';
@@ -44,6 +48,19 @@ export async function actualizar(db: Db, id: number, input: ProductoUpdate) {
   const cambios: repo.Cambios = {};
   for (const [k, v] of Object.entries(input)) {
     if (v !== undefined) (cambios as Record<string, unknown>)[k] = v;
+  }
+  if (cambios.stockMinimo !== undefined || cambios.unidad !== undefined) {
+    // El esquema solo cruza ambos campos si llegan juntos; aquí se completa con lo guardado.
+    const actual = await obtener(db, id);
+    const unidad = cambios.unidad ?? actual.unidad;
+    const minimo = cambios.stockMinimo ?? actual.stockMinimo;
+    if (!stockMinimoCoherente(minimo, unidad)) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'El stock mínimo no es coherente con la unidad (en unidades, múltiplos de 1000)',
+        400,
+      );
+    }
   }
   const filas = await repo.actualizar(db, id, cambios);
   if (filas.length === 0) throw notFound('Producto');
