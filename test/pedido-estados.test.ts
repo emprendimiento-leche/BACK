@@ -5,9 +5,11 @@ import {
   ESTADOS_FINALES,
   ESTADOS_PEDIDO,
   type EstadoPedido,
+  puedeCambiarEstado,
   puedeTransicionar,
   requiereNota,
   siguientesEstados,
+  siguientesEstadosPara,
   type TipoEntrega,
 } from '../src/contract/pedido-estados.ts';
 
@@ -78,5 +80,34 @@ describe('máquina de estados del pedido', () => {
       'listo_retiro',
     ]);
     for (const e of ESTADOS_PEDIDO) expect(ESTADO_LABEL[e]).toBeTruthy();
+  });
+});
+
+describe('permisos por rol', () => {
+  it('admin y ventas pueden todas las transiciones válidas', () => {
+    for (const rol of ['admin', 'ventas'] as const) {
+      expect(puedeCambiarEstado(rol, 'despacho', 'pendiente', 'confirmado')).toBe(true);
+      expect(puedeCambiarEstado(rol, 'despacho', 'enviado', 'entregado')).toBe(true);
+      expect(puedeCambiarEstado(rol, 'retiro', 'listo_retiro', 'cancelado')).toBe(true);
+      expect(puedeCambiarEstado(rol, 'despacho', 'pendiente', 'entregado')).toBe(false);
+    }
+  });
+  it('bodega solo hacia preparado, enviado y listo_retiro', () => {
+    expect(puedeCambiarEstado('bodega', 'despacho', 'confirmado', 'preparado')).toBe(true);
+    expect(puedeCambiarEstado('bodega', 'despacho', 'preparado', 'enviado')).toBe(true);
+    expect(puedeCambiarEstado('bodega', 'retiro', 'preparado', 'listo_retiro')).toBe(true);
+    expect(puedeCambiarEstado('bodega', 'despacho', 'enviado', 'preparado')).toBe(true);
+    expect(puedeCambiarEstado('bodega', 'despacho', 'pendiente', 'confirmado')).toBe(false);
+    expect(puedeCambiarEstado('bodega', 'despacho', 'enviado', 'entregado')).toBe(false);
+    expect(puedeCambiarEstado('bodega', 'retiro', 'preparado', 'cancelado')).toBe(false);
+  });
+  it('siguientesEstadosPara filtra por rol', () => {
+    expect(siguientesEstadosPara('admin', 'despacho', 'preparado')).toEqual([
+      'enviado',
+      'cancelado',
+    ]);
+    expect(siguientesEstadosPara('bodega', 'despacho', 'preparado')).toEqual(['enviado']);
+    expect(siguientesEstadosPara('bodega', 'despacho', 'pendiente')).toEqual([]);
+    expect(siguientesEstadosPara('ventas', 'despacho', 'entregado')).toEqual([]);
   });
 });

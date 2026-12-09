@@ -9,6 +9,7 @@ import {
 } from '@leche/db';
 import { and, desc, eq, gt, gte, lt, lte, type SQL, sql } from 'drizzle-orm';
 import type { Db } from '../../env.ts';
+import { marcaUnica } from '../../lib/marca.ts';
 
 const ahora = sql`strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
@@ -195,7 +196,7 @@ export function crear(
  * afectadas y el servicio responde 409.
  */
 export function anular(db: Db, id: number, motivo: string, usuarioId: number) {
-  const ts = new Date().toISOString();
+  const ts = marcaUnica();
   const anuladaAhora = sql`EXISTS (SELECT 1 FROM compras WHERE id = ${id} AND estado = 'anulada' AND anulada_at = ${ts})`;
   const deLaCompra = sql`${lotes.compraItemId} IN (SELECT id FROM compra_items WHERE compra_id = ${id})`;
   return db.batch([

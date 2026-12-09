@@ -10,6 +10,13 @@ export async function sembrar() {
   const db = env.DB;
   await db.batch([
     ...[
+      'pagos',
+      'pedido_item_lotes',
+      'pedido_items',
+      'pedido_eventos',
+      'pedidos',
+      'cliente_direcciones',
+      'clientes',
       'movimientos_inventario',
       'lotes',
       'compra_items',
@@ -22,7 +29,7 @@ export async function sembrar() {
       'usuarios',
     ].map((t) => db.prepare(`DELETE FROM ${t}`)),
     db.prepare(
-      "DELETE FROM sqlite_sequence WHERE name IN ('movimientos_inventario','lotes','compra_items','compras','producto_precios','productos','categorias','proveedores','usuarios')",
+      "DELETE FROM sqlite_sequence WHERE name IN ('pagos','pedido_item_lotes','pedido_items','pedido_eventos','pedidos','cliente_direcciones','clientes','movimientos_inventario','lotes','compra_items','compras','producto_precios','productos','categorias','proveedores','usuarios')",
     ),
     db.prepare(
       "INSERT INTO usuarios (email, nombre, rol, activo) VALUES ('admin@leche.local','Admin','admin',1),('ventas@leche.local','Ventas','ventas',1),('bodega@leche.local','Bodega','bodega',0),('almacen@leche.local','Almacén','bodega',1)",
@@ -54,7 +61,7 @@ export function llamar(
 }
 
 /** Lote con su movimiento de entrada (mantiene el invariante suma de movimientos = cantidad). */
-async function lote(
+export async function lote(
   productoId: number,
   codigo: string,
   venc: string | null,

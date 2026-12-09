@@ -21,7 +21,7 @@ import * as repo from './repo.ts';
 export async function stock(db: Db, q: StockQuery) {
   const filas = await repo.stock(db, hoyLima(), q.incluirInactivos);
   return filas.map((f) => {
-    const comprometido = 0; // fase 3: pedidos confirmados
+    const { comprometido } = f;
     const disponible = f.fisico - comprometido;
     return {
       productoId: f.id,
@@ -96,6 +96,7 @@ async function descontar(
       throw new AppError('STOCK_INSUFICIENTE', 'La cantidad supera lo disponible en el lote', 409, {
         disponible: actual.cantidadActual,
         solicitado: cantidad,
+        unidad: lote.unidad,
       });
     }
     throw e;

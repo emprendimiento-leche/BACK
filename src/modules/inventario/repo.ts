@@ -1,5 +1,6 @@
 import { lotes, movimientosInventario, productos } from '@leche/db';
 import { and, asc, eq, gt, gte, lt, lte, type SQL, sql } from 'drizzle-orm';
+import { ESTADOS_COMPROMETEN_STOCK } from '../../contract/index.ts';
 import type { Db } from '../../env.ts';
 
 export type FilaStock = {
@@ -13,6 +14,7 @@ export type FilaStock = {
   vencido: number;
   valorizado: number;
   proximoVencimiento: string | null;
+  comprometido: number;
 };
 
 /**
@@ -22,13 +24,19 @@ export type FilaStock = {
  */
 export function stock(db: Db, hoy: string, incluirInactivos: boolean): Promise<FilaStock[]> {
   const noVencido = sql`(l.fecha_vencimiento IS NULL OR l.fecha_vencimiento >= ${hoy})`;
+  const comprometen = sql.join(
+    ESTADOS_COMPROMETEN_STOCK.map((e) => sql`${e}`),
+    sql`, `,
+  );
   return db.all<FilaStock>(sql`
     SELECT p.id, p.sku, p.nombre, p.unidad, p.activo, p.stock_minimo AS stockMinimo,
       COALESCE(SUM(CASE WHEN ${noVencido} THEN l.cantidad_actual END), 0) AS fisico,
       COALESCE(SUM(CASE WHEN l.fecha_vencimiento < ${hoy} THEN l.cantidad_actual END), 0) AS vencido,
       COALESCE(SUM(CASE WHEN ${noVencido}
         THEN (l.cantidad_actual * l.costo_unitario + 500) / 1000 END), 0) AS valorizado,
-      MIN(CASE WHEN l.fecha_vencimiento >= ${hoy} THEN l.fecha_vencimiento END) AS proximoVencimiento
+      MIN(CASE WHEN l.fecha_vencimiento >= ${hoy} THEN l.fecha_vencimiento END) AS proximoVencimiento,
+      COALESCE((SELECT SUM(pi.cantidad) FROM pedido_items pi JOIN pedidos pe ON pe.id = pi.pedido_id
+        WHERE pi.producto_id = p.id AND pe.estado IN (${comprometen})), 0) AS comprometido
     FROM productos p
     LEFT JOIN lotes l ON l.producto_id = p.id AND l.cantidad_actual > 0
     WHERE ${incluirInactivos ? sql`1 = 1` : sql`p.activo = 1`}

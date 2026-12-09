@@ -4,11 +4,15 @@ import {
   DIAS_POR_VENCER,
   ESTADOS_COMPRA,
   ESTADOS_LOTE,
+  ESTADOS_PAGO,
+  TIPOS_DOCUMENTO,
   UNIDAD_INFO,
   UNIDADES,
   type Unidad,
 } from './constantes.ts';
 import { esFechaValida } from './fechas.ts';
+import { METODOS_PAGO, TIPOS_PAGO } from './pagos.ts';
+import { ESTADOS_PEDIDO } from './pedido-estados.ts';
 
 const texto = (max = 200) => z.string().trim().min(1, 'Requerido').max(max);
 const textoOpcional = (max = 200) =>
@@ -205,6 +209,191 @@ export const stockQuery = z.object({
 });
 
 export const kardexQuery = z.object({ limit: limitQuery, cursor: cursorQuery });
+
+// ---- Fase 3: clientes y pedidos ----
+
+const FORMATO_DOCUMENTO = {
+  DNI: { regex: /^\d{8}$/, msg: 'El DNI debe tener 8 dígitos' },
+  RUC: { regex: /^\d{11}$/, msg: 'El RUC debe tener 11 dígitos' },
+  CE: { regex: /^[A-Za-z0-9]{9,12}$/, msg: 'El CE debe tener de 9 a 12 caracteres alfanuméricos' },
+} as const;
+
+export const direccionInput = z.object({
+  direccion: texto(300),
+  distrito: textoOpcional(100),
+  referencia: textoOpcional(300),
+});
+export const direccionUpdate = direccionInput
+  .partial()
+  .extend({ principal: z.literal(true).optional(), activo: z.boolean().optional() })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'Indica al menos un campo',
+  });
+
+const clienteBase = z.object({
+  nombre: texto(200),
+  telefono: textoOpcional(30),
+  documentoTipo: z.enum(TIPOS_DOCUMENTO).nullish(),
+  documento: z
+    .string()
+    .trim()
+    .transform((v) => (v === '' ? null : v))
+    .nullish(),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .pipe(z.email('Email inválido'))
+    .or(z.literal('').transform(() => null))
+    .nullish(),
+  notas: textoOpcional(1000),
+});
+
+/** Tipo y número van juntos (o ambos ausentes) y el número respeta el formato del tipo. */
+function validarDocumento(
+  v: { documentoTipo?: 'DNI' | 'RUC' | 'CE' | null; documento?: string | null },
+  ctx: z.RefinementCtx,
+) {
+  const sinTipo = v.documentoTipo === undefined || v.documentoTipo === null;
+  const sinDoc = v.documento === undefined || v.documento === null;
+  if (sinTipo !== sinDoc) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [sinTipo ? 'documentoTipo' : 'documento'],
+      message: 'Indica el tipo y el número de documento',
+    });
+    return;
+  }
+  if (!sinTipo && !sinDoc) {
+    const f = FORMATO_DOCUMENTO[v.documentoTipo as keyof typeof FORMATO_DOCUMENTO];
+    if (!f.regex.test(v.documento as string)) {
+      ctx.addIssue({ code: 'custom', path: ['documento'], message: f.msg });
+    }
+  }
+}
+
+export const clienteCreate = clienteBase
+  .extend({ direccion: direccionInput.optional() })
+  .superRefine(validarDocumento);
+
+export const clienteUpdate = clienteBase
+  .partial()
+  .extend({ activo: z.boolean().optional() })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'Indica al menos un campo',
+  })
+  .superRefine(validarDocumento);
+
+export const clientesQuery = listQuery;
+
+export const TIPOS_PEDIDO_CREABLES = ['despacho', 'retiro'] as const;
+
+export const pedidoItemInput = z.object({
+  productoId: idPositivo,
+  cantidad: cantidadPositiva, // milésimas
+  descuento: entero.optional(), // céntimos
+});
+
+export const pedidoCreate = z
+  .object({
+    tipoEntrega: z.enum(TIPOS_PEDIDO_CREABLES),
+    clienteId: idPositivo,
+    direccionId: idPositivo.optional(),
+    direccionTexto: texto(400).optional(),
+    guardarDireccion: z.boolean().optional(),
+    fechaCompromiso: fecha.optional(),
+    items: z.array(pedidoItemInput).min(1, 'Agrega al menos un item').max(30, 'Máximo 30 items'),
+    descuento: entero.optional(),
+    costoEnvio: entero.optional(),
+    notas: textoOpcional(1000),
+  })
+  .superRefine((v, ctx) => {
+    if (v.tipoEntrega === 'despacho' && v.direccionId === undefined && !v.direccionTexto) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['direccionId'],
+        message: 'El despacho requiere una dirección',
+      });
+    }
+    if (v.tipoEntrega === 'retiro' && v.costoEnvio) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['costoEnvio'],
+        message: 'El retiro no tiene costo de envío',
+      });
+    }
+  });
+
+export const pedidoUpdate = pedidoCreate;
+
+export const cambioEstadoInput = z.object({
+  estado: z.enum(ESTADOS_PEDIDO),
+  nota: z.string().trim().min(1).max(300).optional(),
+});
+
+export const pedidosQuery = z.object({
+  limit: limitQuery,
+  cursor: cursorQuery,
+  estado: z
+    .string()
+    .transform((v) =>
+      v
+        .split(',')
+        .map((e) => e.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(z.enum(ESTADOS_PEDIDO)).min(1))
+    .optional(),
+  estadoPago: z
+    .string()
+    .transform((v) =>
+      v
+        .split(',')
+        .map((e) => e.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(z.enum(ESTADOS_PAGO)).min(1))
+    .optional(),
+  tipo: z.enum(['despacho', 'retiro', 'mostrador']).optional(),
+  clienteId: idQuery.optional(),
+  desde: fechaQuery.optional(),
+  hasta: fechaQuery.optional(),
+  q: z.string().trim().min(1).optional(),
+});
+
+// ---- Fase 4: pagos y venta de mostrador ----
+
+const montoPositivo = z.number().int('Debe ser entero').positive('Debe ser mayor a 0');
+const pagoBase = {
+  metodo: z.enum(METODOS_PAGO),
+  monto: montoPositivo, // céntimos
+  referencia: textoOpcional(100),
+};
+
+export const pagoCreate = z.object({ tipo: z.enum(TIPOS_PAGO), ...pagoBase });
+export const pagoAnular = z.object({ motivo: motivo(5) });
+
+export const ventaMostradorCreate = z.object({
+  clienteId: idPositivo.optional(),
+  items: z.array(pedidoItemInput).min(1, 'Agrega al menos un item').max(30, 'Máximo 30 items'),
+  descuento: entero.optional(),
+  notas: textoOpcional(1000),
+  pagos: z.array(z.object(pagoBase)).max(5, 'Máximo 5 pagos').optional(),
+});
+
+export type PagoCreate = z.input<typeof pagoCreate>;
+export type PagoAnular = z.input<typeof pagoAnular>;
+export type VentaMostradorCreate = z.input<typeof ventaMostradorCreate>;
+
+export type DireccionInput = z.input<typeof direccionInput>;
+export type DireccionUpdate = z.input<typeof direccionUpdate>;
+export type ClienteCreate = z.input<typeof clienteCreate>;
+export type ClienteUpdate = z.input<typeof clienteUpdate>;
+export type ClientesQuery = z.output<typeof clientesQuery>;
+export type PedidoCreate = z.input<typeof pedidoCreate>;
+export type PedidoUpdate = z.input<typeof pedidoUpdate>;
+export type CambioEstadoInput = z.input<typeof cambioEstadoInput>;
+export type PedidosQuery = z.output<typeof pedidosQuery>;
 
 export type CategoriaInput = z.input<typeof categoriaInput>;
 export type CategoriaUpdate = z.input<typeof categoriaUpdate>;

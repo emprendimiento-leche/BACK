@@ -4,10 +4,13 @@ import { dbMiddleware } from './lib/db.ts';
 import { AppError, onError } from './lib/errors.ts';
 import { auth } from './middleware/auth.ts';
 import { categoriasRoutes } from './modules/categorias/routes.ts';
+import { clientesRoutes } from './modules/clientes/routes.ts';
 import { comprasRoutes } from './modules/compras/routes.ts';
 import { configuracionRoutes } from './modules/configuracion/routes.ts';
 import { inventarioRoutes } from './modules/inventario/routes.ts';
 import { meRoutes } from './modules/me/routes.ts';
+import { pagosRoutes } from './modules/pagos/routes.ts';
+import { pedidosRoutes } from './modules/pedidos/routes.ts';
 import { productosRoutes } from './modules/productos/routes.ts';
 import { proveedoresRoutes } from './modules/proveedores/routes.ts';
 
@@ -26,7 +29,10 @@ const routes = new Hono<AppEnv>()
   .route('/productos', productosRoutes)
   .route('/proveedores', proveedoresRoutes)
   .route('/compras', comprasRoutes)
-  .route('/inventario', inventarioRoutes);
+  .route('/inventario', inventarioRoutes)
+  .route('/clientes', clientesRoutes)
+  .route('/pedidos', pedidosRoutes)
+  .route('/', pagosRoutes);
 
 export const app = routes;
 export type AppType = typeof routes;

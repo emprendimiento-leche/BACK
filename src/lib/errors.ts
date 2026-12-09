@@ -33,6 +33,14 @@ export function conflictFromDb(err: unknown): AppError | null {
   if (msg.includes('lotes_cantidad_actual_check')) {
     return new AppError('STOCK_INSUFICIENTE', 'No hay cantidad suficiente en el lote', 409);
   }
+  // Pagado fuera de [0, total] o estado de pago incoherente: otra operación cambió el pedido.
+  if (msg.includes('pedidos_total_pagado') || msg.includes('pedidos_estado_pago')) {
+    return new AppError(
+      'CONFLICT',
+      'El pedido cambió mientras se registraba el pago; reintenta',
+      409,
+    );
+  }
   if (msg.includes('FOREIGN KEY constraint failed')) {
     return new AppError('CONFLICT', 'Referencia a un registro que no existe', 409);
   }

@@ -1,4 +1,6 @@
-// Máquina de estados del pedido (se usa desde la fase 3; compartida con FRONT).
+// Máquina de estados del pedido (compartida con FRONT).
+import type { Rol } from './constantes.ts';
+
 export const ESTADOS_PEDIDO = [
   'pendiente',
   'confirmado',
@@ -83,4 +85,30 @@ export function puedeTransicionar(
 /** Volver de enviado a preparado (no se entregó) exige una nota. */
 export function requiereNota(desde: EstadoPedido, hacia: EstadoPedido): boolean {
   return desde === 'enviado' && hacia === 'preparado';
+}
+
+/** Estados a los que bodega puede mover un pedido (preparación y salida). */
+const ESTADOS_BODEGA: readonly EstadoPedido[] = ['preparado', 'enviado', 'listo_retiro'];
+
+/**
+ * Transición válida Y permitida para el rol. Admin y ventas: todas las válidas;
+ * bodega: solo hacia preparado, enviado y listo_retiro.
+ */
+export function puedeCambiarEstado(
+  rol: Rol,
+  tipo: TipoEntrega,
+  desde: EstadoPedido,
+  hacia: EstadoPedido,
+): boolean {
+  if (!puedeTransicionar(tipo, desde, hacia)) return false;
+  return rol === 'bodega' ? ESTADOS_BODEGA.includes(hacia) : true;
+}
+
+/** Estados a los que el rol puede mover el pedido desde `desde`. */
+export function siguientesEstadosPara(
+  rol: Rol,
+  tipo: TipoEntrega,
+  desde: EstadoPedido,
+): EstadoPedido[] {
+  return siguientesEstados(tipo, desde).filter((h) => puedeCambiarEstado(rol, tipo, desde, h));
 }
