@@ -1,6 +1,6 @@
 import { lotes, movimientosInventario, productos } from '@leche/db';
 import { and, asc, eq, gt, gte, lt, lte, type SQL, sql } from 'drizzle-orm';
-import { ESTADOS_COMPROMETEN_STOCK } from '../../contract/index.ts';
+import { ESTADOS_ABIERTOS, ESTADOS_COMPROMETEN_STOCK } from '../../contract/index.ts';
 import type { Db } from '../../env.ts';
 
 export type FilaStock = {
@@ -43,6 +43,42 @@ export function stock(db: Db, hoy: string, incluirInactivos: boolean): Promise<F
     GROUP BY p.id
     ORDER BY p.nombre, p.id`);
 }
+
+/**
+ * Por producto activo: lo encargado en pedidos abiertos (con fecha_compromiso <= `hasta` o sin
+ * fecha, si se da `hasta`), el nº de pedidos y el físico no vencido. Una consulta.
+ */
+export function porPedir(db: Db, hoy: string, hasta: string | undefined): Promise<FilaPorPedir[]> {
+  const abiertos = sql.join(
+    ESTADOS_ABIERTOS.map((e) => sql`${e}`),
+    sql`, `,
+  );
+  const filtroFecha = hasta
+    ? sql`AND (pe.fecha_compromiso IS NULL OR pe.fecha_compromiso <= ${hasta})`
+    : sql``;
+  return db.all<FilaPorPedir>(sql`
+    SELECT p.id AS productoId, p.sku, p.nombre, p.unidad,
+      COALESCE(e.encargado, 0) AS encargado, COALESCE(e.pedidos, 0) AS pedidos,
+      COALESCE((SELECT SUM(l.cantidad_actual) FROM lotes l
+        WHERE l.producto_id = p.id
+          AND (l.fecha_vencimiento IS NULL OR l.fecha_vencimiento >= ${hoy})), 0) AS fisico
+    FROM productos p
+    JOIN (SELECT pi.producto_id, SUM(pi.cantidad) AS encargado, COUNT(DISTINCT pe.id) AS pedidos
+      FROM pedido_items pi JOIN pedidos pe ON pe.id = pi.pedido_id
+      WHERE pe.estado IN (${abiertos}) ${filtroFecha}
+      GROUP BY pi.producto_id) e ON e.producto_id = p.id
+    WHERE p.activo = 1`);
+}
+
+export type FilaPorPedir = {
+  productoId: number;
+  sku: string;
+  nombre: string;
+  unidad: 'litro' | 'unidad';
+  encargado: number;
+  pedidos: number;
+  fisico: number;
+};
 
 const columnasLote = {
   id: lotes.id,

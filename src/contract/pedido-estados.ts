@@ -52,6 +52,10 @@ const TRANSICIONES: Record<TipoEntrega, Mapa> = {
 };
 
 export const ESTADOS_FINALES: readonly EstadoPedido[] = ['entregado', 'retirado', 'cancelado'];
+/** Pedidos abiertos: todo lo que aún no terminó (no entregado, retirado ni cancelado). */
+export const ESTADOS_ABIERTOS: readonly EstadoPedido[] = ESTADOS_PEDIDO.filter(
+  (e) => !ESTADOS_FINALES.includes(e),
+);
 export const ESTADOS_COMPROMETEN_STOCK: readonly EstadoPedido[] = [
   'confirmado',
   'preparado',

@@ -305,26 +305,23 @@ describe('venta de mostrador', () => {
     expect(await json<PedidoR>(r)).toMatchObject({ estadoPago: 'parcial', saldo: 3000 });
   });
 
-  it('respeta lo comprometido por otros pedidos y la cantidad entera de la unidad', async () => {
-    const id = await pedido(4);
-    expect((await estado(id, 'confirmado')).status).toBe(200); // compromete 4 de 5
+  it('ignora lo encargado por otros pedidos (usa el físico) y exige cantidad entera', async () => {
+    const id = await pedido(5);
+    expect((await estado(id, 'confirmado')).status).toBe(200); // encarga 5; hay 5 en mano
+    const ok = await mostrador({
+      items: [{ productoId: 1, cantidad: 3000 }],
+      pagos: [{ metodo: 'efectivo', monto: 7500 }],
+    });
+    expect(ok.status).toBe(201); // el encargo no reserva: quedan 2 en mano
     const r = await mostrador({
       clienteId: 1,
-      items: [{ productoId: 1, cantidad: 2000 }],
+      items: [{ productoId: 1, cantidad: 3000 }],
     });
     expect(r.status).toBe(409);
     expect((await json<Err>(r)).error).toMatchObject({
       code: 'STOCK_INSUFICIENTE',
-      details: [expect.objectContaining({ productoId: 1, disponible: 1000, unidad: 'unidad' })],
+      details: [expect.objectContaining({ productoId: 1, disponible: 2000, unidad: 'unidad' })],
     });
-    expect(
-      (
-        await mostrador({
-          items: [{ productoId: 1, cantidad: 1000 }],
-          pagos: [{ metodo: 'efectivo', monto: 2500 }],
-        })
-      ).status,
-    ).toBe(201);
     expect(
       (await mostrador({ clienteId: 1, items: [{ productoId: 1, cantidad: 1500 }] })).status,
     ).toBe(400);

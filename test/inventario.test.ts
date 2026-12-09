@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { hoyLima, sumarDias } from '../src/contract/index.ts';
-import { llamar, lotesDescuadrados, sembrar, sembrarLotes } from './helpers.ts';
+import { lote as crearLote, llamar, lotesDescuadrados, sembrar, sembrarLotes } from './helpers.ts';
 
 beforeEach(async () => {
   await sembrar();
@@ -370,5 +370,90 @@ describe('productos: stock mínimo coherente con la unidad', () => {
       llamar(`/productos/${id}`, { method: 'PATCH', json });
     expect((await patch(1, { stockMinimo: 1500 })).status).toBe(400); // QSO-1 es unidad
     expect((await patch(3, { stockMinimo: 1500 })).status).toBe(200); // YOG-1 es litro
+  });
+});
+
+describe('GET /inventario/por-pedir', () => {
+  type Fila = {
+    productoId: number;
+    encargado: number;
+    disponible: number;
+    faltante: number;
+    pedidos: number;
+    unidad: string;
+  };
+  const pedir = async (q = '', email = 'admin@leche.local') =>
+    llamar(`/inventario/por-pedir${q}`, { headers: { 'X-Dev-User': email } });
+  const pedido = async (productoId: number, cantidad: number, fecha?: string) => {
+    await env.DB.exec("INSERT OR IGNORE INTO clientes (id, nombre) VALUES (1, 'Rosa')");
+    const r = await post('/pedidos', {
+      tipoEntrega: 'retiro',
+      clienteId: 1,
+      ...(fecha ? { fechaCompromiso: fecha } : {}),
+      items: [{ productoId, cantidad }],
+    });
+    expect(r.status).toBe(201);
+    return ((await r.json()) as { id: number }).id;
+  };
+  const estado = (id: number, e: string) => post(`/pedidos/${id}/estado`, { estado: e, nota: 'x' });
+
+  it('suma pedidos abiertos, descuenta el stock no vencido y ordena por faltante', async () => {
+    await pedido(3, 12000);
+    await pedido(3, 13000); // yogurt: 25 L encargados, 20 L vigentes (el vencido no cuenta)
+    await pedido(1, 4000); // queso fresco sin lotes
+    const r = await pedir();
+    expect(r.status).toBe(200);
+    const filas = (await r.json()) as Fila[];
+    expect(filas).toEqual([
+      expect.objectContaining({
+        productoId: 3,
+        encargado: 25000,
+        disponible: 20000,
+        faltante: 5000,
+        pedidos: 2,
+        unidad: 'litro',
+      }),
+      expect.objectContaining({
+        productoId: 1,
+        encargado: 4000,
+        disponible: 0,
+        faltante: 4000,
+        pedidos: 1,
+        unidad: 'unidad',
+      }),
+    ]);
+  });
+
+  it('el stock vencido no cuenta y el sobrante da faltante 0', async () => {
+    await pedido(3, 1000);
+    const f = ((await (await pedir()).json()) as Fila[])[0];
+    expect(f).toMatchObject({ productoId: 3, disponible: 20000, faltante: 0 });
+  });
+
+  it('pedidos cancelados y entregados no cuentan', async () => {
+    const a = await pedido(1, 2000);
+    const b = await pedido(2, 3000);
+    await estado(a, 'cancelado');
+    await estado(b, 'confirmado');
+    await estado(b, 'preparado');
+    await estado(b, 'listo_retiro');
+    await crearLote(2, 'Q2', null, 3000, 100);
+    expect((await estado(b, 'retirado')).status).toBe(200);
+    expect(await (await pedir()).json()).toEqual([]);
+  });
+
+  it('hasta incluye fechas <= hasta y las nulas', async () => {
+    await pedido(1, 1000, sumarDias(hoy, 1));
+    await pedido(1, 2000, sumarDias(hoy, 9));
+    await pedido(1, 4000);
+    const f = (await (await pedir(`?hasta=${sumarDias(hoy, 3)}`)).json()) as Fila[];
+    expect(f).toEqual([expect.objectContaining({ encargado: 5000, pedidos: 2 })]);
+    expect((await pedir('?hasta=2026-13-45')).status).toBe(400);
+  });
+
+  it('permite admin, ventas y bodega; sin sesión no', async () => {
+    expect((await pedir('', 'ventas@leche.local')).status).toBe(200);
+    expect((await pedir('', 'almacen@leche.local')).status).toBe(200);
+    expect((await llamar('/inventario/por-pedir', { anonimo: true })).status).toBe(401);
   });
 });

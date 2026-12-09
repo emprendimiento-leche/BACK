@@ -3,6 +3,7 @@ import {
   ajusteCreate,
   loteListQuery,
   mermaCreate,
+  porPedirQuery,
   ROLES,
   stockQuery,
 } from '../../contract/index.ts';
@@ -14,6 +15,9 @@ import * as service from './service.ts';
 export const inventarioRoutes = new Hono<AppEnv>()
   .get('/stock', requireRole(...ROLES), zValidator('query', stockQuery), async (c) =>
     c.json(await service.stock(c.get('db'), c.req.valid('query'))),
+  )
+  .get('/por-pedir', requireRole(...ROLES), zValidator('query', porPedirQuery), async (c) =>
+    c.json(await service.porPedir(c.get('db'), c.req.valid('query'))),
   )
   .get('/lotes', requireRole(...ROLES), zValidator('query', loteListQuery), async (c) =>
     c.json(await service.listarLotes(c.get('db'), c.req.valid('query'))),

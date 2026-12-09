@@ -9,6 +9,8 @@ import {
   type KardexQuery,
   type LoteListQuery,
   type MermaCreate,
+  type PorPedirFila,
+  type PorPedirQuery,
   type StockQuery,
   sumarDias,
   UNIDAD_INFO,
@@ -40,6 +42,23 @@ export async function stock(db: Db, q: StockQuery) {
       proximoVencimiento: f.proximoVencimiento,
     };
   });
+}
+
+/** Lo que falta comprar: encargado en pedidos abiertos menos el físico no vencido. */
+export async function porPedir(db: Db, q: PorPedirQuery): Promise<PorPedirFila[]> {
+  const filas = await repo.porPedir(db, hoyLima(), q.hasta);
+  return filas
+    .map((f) => ({
+      productoId: f.productoId,
+      sku: f.sku,
+      nombre: f.nombre,
+      unidad: f.unidad,
+      encargado: f.encargado,
+      disponible: f.fisico,
+      faltante: Math.max(0, f.encargado - f.fisico),
+      pedidos: f.pedidos,
+    }))
+    .sort((a, b) => b.faltante - a.faltante || a.nombre.localeCompare(b.nombre));
 }
 
 type FilaLote = Awaited<ReturnType<typeof repo.obtenerLote>>[number];

@@ -243,6 +243,14 @@ type FaltaStock = {
 const stockInsuficiente = (details: FaltaStock[]) =>
   new AppError('STOCK_INSUFICIENTE', 'Stock insuficiente para el pedido', 409, details);
 
+const sinStockParaEntregar = (details: FaltaStock[]) =>
+  new AppError(
+    'STOCK_INSUFICIENTE',
+    'No hay stock para entregar: registra la compra primero',
+    409,
+    details,
+  );
+
 export async function cambiarEstado(db: Db, id: number, input: CambioEstadoInput, user: AuthUser) {
   const [p] = await repo.cabecera(db, id);
   if (!p) throw notFound('Pedido');
@@ -269,19 +277,8 @@ export async function cambiarEstado(db: Db, id: number, input: CambioEstadoInput
 
   const hoy = hoyLima();
   let salidas: repo.CambioEstado['salidas'] = [];
-  if (hacia === 'confirmado') {
-    const falta: FaltaStock[] = (await repo.stockDelPedido(db, id, hoy))
-      .map((s) => ({ ...s, disponible: s.fisico - s.comprometido }))
-      .filter((s) => s.solicitado > s.disponible)
-      .map((s) => ({
-        productoId: s.productoId,
-        nombre: s.nombre,
-        unidad: s.unidad,
-        solicitado: s.solicitado,
-        disponible: Math.max(s.disponible, 0),
-      }));
-    if (falta.length > 0) throw stockInsuficiente(falta);
-  } else if (hacia === 'entregado' || hacia === 'retirado') {
+  // Confirmar no exige stock (venta por encargo): solo la salida física lo exige.
+  if (hacia === 'entregado' || hacia === 'retirado') {
     salidas = await planificarSalidas(db, id, hoy);
   }
 
@@ -328,13 +325,13 @@ async function planificarSalidas(db: Db, id: number, hoy: string) {
     }
     salidas.push({ itemId: item.id, productoId: item.productoId, asignaciones });
   }
-  if (faltas.length > 0) throw stockInsuficiente(faltas);
+  if (faltas.length > 0) throw sinStockParaEntregar(faltas);
   return salidas;
 }
 
 /**
  * Venta de mostrador: pedido `entregado` desde el inicio, FEFO y pagos en un único batch.
- * Se valida contra el disponible (físico no vencido − comprometido por pedidos confirmados).
+ * Se valida contra el físico no vencido; los pedidos encargados no lo reservan.
  */
 export async function crearMostrador(db: Db, input: VentaMostradorCreate, user: AuthUser) {
   if (input.clienteId !== undefined) {
@@ -374,10 +371,10 @@ export async function crearMostrador(db: Db, input: VentaMostradorCreate, user: 
   const hoy = hoyLima();
   const productoIds = [...new Set(items.map((i) => i.productoId))];
   const [stock, todos] = await Promise.all([
-    repo.stockDisponible(db, productoIds, hoy),
+    repo.stockFisico(db, productoIds, hoy),
     repo.lotesFEFO(db, productoIds, hoy),
   ]);
-  const disponible = new Map(stock.map((s) => [s.productoId, s.fisico - s.comprometido]));
+  const disponible = new Map(stock.map((s) => [s.productoId, s.fisico]));
   const faltas: FaltaStock[] = [];
   for (const id of productoIds) {
     const delProducto = items.filter((i) => i.productoId === id);

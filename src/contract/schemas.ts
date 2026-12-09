@@ -200,6 +200,9 @@ export const loteListQuery = z.object({
     .transform((v) => v === 'true'),
 });
 
+/** "Por pedir": `hasta` limita a pedidos con fecha_compromiso <= hasta (o sin fecha). */
+export const porPedirQuery = z.object({ hasta: fecha.optional() });
+
 export const stockQuery = z.object({
   incluirInactivos: z
     .enum(['true', 'false'])
@@ -410,6 +413,18 @@ export type MermaCreate = z.input<typeof mermaCreate>;
 export type AjusteCreate = z.input<typeof ajusteCreate>;
 export type CompraListQuery = z.output<typeof compraListQuery>;
 export type LoteListQuery = z.output<typeof loteListQuery>;
+export type PorPedirQuery = z.output<typeof porPedirQuery>;
+/** Fila de "Por pedir": cantidades en milésimas. */
+export type PorPedirFila = {
+  productoId: number;
+  sku: string;
+  nombre: string;
+  unidad: 'litro' | 'unidad';
+  encargado: number;
+  disponible: number;
+  faltante: number;
+  pedidos: number;
+};
 export type StockQuery = z.output<typeof stockQuery>;
 export type KardexQuery = z.output<typeof kardexQuery>;
 export type Page<T> = { items: T[]; nextCursor: number | null };

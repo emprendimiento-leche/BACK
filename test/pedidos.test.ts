@@ -271,17 +271,68 @@ describe('ciclo de despacho con FEFO', () => {
 });
 
 describe('stock comprometido y confirmación', () => {
-  it('confirmar sin disponible da 409 con detalle; el comprometido de otro pedido cuenta', async () => {
+  it('crear y confirmar sin stock es válido (venta por encargo), aunque exceda lo disponible', async () => {
     const a = await nuevo(despacho([{ productoId: 3, cantidad: 18000 }]));
     expect((await estado(a.id, 'confirmado')).status).toBe(200);
     const b = await nuevo(despacho([{ productoId: 3, cantidad: 5000 }]));
-    const r = await estado(b.id, 'confirmado');
+    expect((await estado(b.id, 'confirmado')).status).toBe(200);
+    // Producto sin ningún lote (queso andino).
+    const c = await nuevo(despacho([{ productoId: 2, cantidad: 4000 }]));
+    expect((await estado(c.id, 'confirmado')).status).toBe(200);
+    expect((await ver(c.id)).estado).toBe('confirmado');
+  });
+
+  it('entregar y retirar sin stock dan 409 con detalle; tras registrar la compra, entrega', async () => {
+    const p = await nuevo(despacho([{ productoId: 2, cantidad: 4000 }]));
+    for (const e of ['confirmado', 'preparado', 'enviado']) await estado(p.id, e);
+    const r = await estado(p.id, 'entregado');
     expect(r.status).toBe(409);
     expect(((await r.json()) as Err).error).toMatchObject({
       code: 'STOCK_INSUFICIENTE',
-      details: [{ productoId: 3, nombre: 'Yogurt fresa', solicitado: 5000, disponible: 2000 }],
+      message: 'No hay stock para entregar: registra la compra primero',
+      details: [
+        {
+          productoId: 2,
+          nombre: 'Queso andino',
+          unidad: 'unidad',
+          solicitado: 4000,
+          disponible: 0,
+        },
+      ],
     });
-    expect((await ver(b.id)).estado).toBe('pendiente');
+    expect((await ver(p.id)).estado).toBe('enviado');
+
+    const r2 = await nuevo({
+      tipoEntrega: 'retiro',
+      clienteId: 1,
+      items: [{ productoId: 2, cantidad: 1000 }],
+    });
+    for (const e of ['confirmado', 'preparado', 'listo_retiro']) await estado(r2.id, e);
+    const rr = await estado(r2.id, 'retirado');
+    expect(rr.status).toBe(409);
+    expect(((await rr.json()) as Err).error.code).toBe('STOCK_INSUFICIENTE');
+
+    await env.DB.prepare("INSERT INTO proveedores (nombre) VALUES ('Establo')").run();
+    const compra = await llamar('/compras', {
+      method: 'POST',
+      headers: como(ADMIN),
+      json: {
+        proveedorId: 1,
+        fecha: hoy,
+        items: [
+          {
+            productoId: 2,
+            cantidad: 5000,
+            costoUnitario: 1500,
+            fechaVencimiento: sumarDias(hoy, 10),
+          },
+        ],
+      },
+    });
+    expect(compra.status).toBe(201);
+    expect(((await (await estado(p.id, 'entregado')).json()) as Pedido).estado).toBe('entregado');
+    expect(((await (await estado(r2.id, 'retirado')).json()) as Pedido).estado).toBe('retirado');
+    expect(await lotesDescuadrados()).toEqual([]);
   });
 
   it('cancelar libera el comprometido y registra la nota', async () => {
@@ -301,8 +352,6 @@ describe('stock comprometido y confirmación', () => {
     const v = (await r.json()) as Pedido;
     expect(v.eventos.at(-1)?.nota).toBe('El cliente desistió');
     expect(await stock()).toMatchObject({ comprometido: 0, disponible: 20000 });
-    const b = await nuevo(despacho([{ productoId: 3, cantidad: 5000 }]));
-    expect((await estado(b.id, 'confirmado')).status).toBe(200);
   });
 });
 

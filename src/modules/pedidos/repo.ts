@@ -10,7 +10,7 @@ import {
   usuarios,
 } from '@leche/db';
 import { and, asc, eq, type SQL, sql } from 'drizzle-orm';
-import { ESTADOS_COMPROMETEN_STOCK, ESTADOS_FINALES, estadoPago } from '../../contract/index.ts';
+import { ESTADOS_FINALES, estadoPago } from '../../contract/index.ts';
 import type { Db } from '../../env.ts';
 import { marcaUnica } from '../../lib/marca.ts';
 import { type PagoNuevo, pagoSi } from '../pagos/repo.ts';
@@ -197,33 +197,6 @@ export const direccionDeCliente = (db: Db, clienteId: number, id: number) =>
       ),
     )
     .limit(1);
-
-export type FilaStockItem = {
-  productoId: number;
-  nombre: string;
-  unidad: string;
-  solicitado: number;
-  fisico: number;
-  comprometido: number;
-};
-
-/**
- * Por producto del pedido: lo solicitado, el físico no vencido y lo comprometido por OTROS
- * pedidos (estados que comprometen stock). Una consulta.
- */
-export function stockDelPedido(db: Db, pedidoId: number, hoy: string): Promise<FilaStockItem[]> {
-  return db.all<FilaStockItem>(sql`
-    SELECT pi.producto_id AS productoId, pi.nombre_producto AS nombre, pi.unidad,
-      SUM(pi.cantidad) AS solicitado,
-      COALESCE((SELECT SUM(l.cantidad_actual) FROM lotes l
-        WHERE l.producto_id = pi.producto_id
-          AND (l.fecha_vencimiento IS NULL OR l.fecha_vencimiento >= ${hoy})), 0) AS fisico,
-      COALESCE((SELECT SUM(x.cantidad) FROM pedido_items x JOIN pedidos pe ON pe.id = x.pedido_id
-        WHERE x.producto_id = pi.producto_id AND pe.id <> ${pedidoId}
-          AND pe.estado IN (${lista(ESTADOS_COMPROMETEN_STOCK)})), 0) AS comprometido
-    FROM pedido_items pi WHERE pi.pedido_id = ${pedidoId}
-    GROUP BY pi.producto_id ORDER BY MIN(pi.id)`);
-}
 
 /** Lotes no vencidos con stock de los productos dados, en orden FEFO. */
 export function lotesFEFO(db: Db, productoIds: number[], hoy: string) {
@@ -493,20 +466,17 @@ export function cambiarEstado(db: Db, x: CambioEstado) {
   return db.batch([gate, ...resto] as [typeof gate, ...typeof resto]);
 }
 
-/** Por producto: físico no vencido y comprometido por pedidos que comprometen stock. */
-export function stockDisponible(
+/** Por producto: físico no vencido (lo que hay en mano; lo encargado no lo reserva). */
+export function stockFisico(
   db: Db,
   productoIds: number[],
   hoy: string,
-): Promise<{ productoId: number; fisico: number; comprometido: number }[]> {
+): Promise<{ productoId: number; fisico: number }[]> {
   return db.all(sql`
     SELECT p.id AS productoId,
       COALESCE((SELECT SUM(l.cantidad_actual) FROM lotes l
         WHERE l.producto_id = p.id
-          AND (l.fecha_vencimiento IS NULL OR l.fecha_vencimiento >= ${hoy})), 0) AS fisico,
-      COALESCE((SELECT SUM(x.cantidad) FROM pedido_items x JOIN pedidos pe ON pe.id = x.pedido_id
-        WHERE x.producto_id = p.id
-          AND pe.estado IN (${lista(ESTADOS_COMPROMETEN_STOCK)})), 0) AS comprometido
+          AND (l.fecha_vencimiento IS NULL OR l.fecha_vencimiento >= ${hoy})), 0) AS fisico
     FROM productos p WHERE p.id IN (${sql.join(
       productoIds.map((i) => sql`${i}`),
       sql`, `,

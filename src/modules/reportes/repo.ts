@@ -1,5 +1,5 @@
 import { type SQL, sql } from 'drizzle-orm';
-import { type Agrupacion, ESTADOS_PEDIDO } from '../../contract/index.ts';
+import { type Agrupacion, ESTADOS_ABIERTOS } from '../../contract/index.ts';
 import type { Db } from '../../env.ts';
 
 /** `db.all` con tipo de retorno explícito (evita inferir tipos internos de drizzle en los .d.ts). */
@@ -350,6 +350,4 @@ export function comprasPorProducto(db: Db, desde: string, hasta: string) {
   );
 }
 
-export const ESTADOS_ABIERTOS = ESTADOS_PEDIDO.filter(
-  (e) => !['entregado', 'retirado', 'cancelado'].includes(e),
-);
+export { ESTADOS_ABIERTOS };
