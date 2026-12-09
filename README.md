@@ -151,3 +151,12 @@ Con `ENVIRONMENT=development` y `DOCUMENTO_API_MODO=demo` (y sin token) se usan 
 ### Serie por producto
 
 `GET /reportes/productos/serie?desde&hasta&agrupar=semana|dia|mes` (admin y ventas; por defecto semana): `{ productos: [{ productoId, nombre, unidad }], serie: [{ periodo, desde, hasta, cantidades: { [productoId]: milésimas } }] }`, con todos los períodos del rango (ceros incluidos) y los productos inactivos que vendieron en él.
+
+## Publicación
+
+Flujo: se trabaja en `develop` (solo corre CI) y se publica con merge a `main`; el push a `main` corre el gate y, si pasa, despliega a Cloudflare (workflow `.github/workflows/ci.yml`).
+
+- Al hacer push a `main` despliega el Worker `leche-api` (`wrangler deploy`).
+- Secretos del repo: `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID`. `REPOS_TOKEN` es opcional (solo si los repos pasan a ser privados).
+- Si un cambio cruza repos, se hace merge a `main` en orden DB, BACK, FRONT, esperando a que termine cada despliegue.
+- El primer despliegue fue manual.
