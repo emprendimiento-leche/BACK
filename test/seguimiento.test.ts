@@ -13,7 +13,7 @@ const SENSIBLES = [NOMBRE, 'Rosalinda', TELEFONO, DIRECCION, 'Girasoles', NOTA, 
 async function sembrarPedido() {
   await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO configuracion (clave, valor) VALUES ('nombre_negocio','Lácteos del Valle'),('telefono_negocio','999111222')",
+      "INSERT INTO configuracion (clave, valor) VALUES ('nombre_negocio','OSBYN'),('telefono_negocio','999111222')",
     ),
     env.DB.prepare(
       `INSERT INTO clientes (id, nombre, telefono, email, notas) VALUES (1, ?, ?, 'rosa@correo.pe', 'cliente VIP')`,
@@ -68,7 +68,7 @@ describe('seguimiento público', () => {
         { estado: 'pendiente', fecha: '2026-03-01T15:00:00.000Z' },
         { estado: 'confirmado', fecha: '2026-03-01T16:00:00.000Z' },
       ],
-      negocio: { nombre: 'Lácteos del Valle', telefono: '999111222' },
+      negocio: { nombre: 'OSBYN', telefono: '999111222' },
     });
   });
 
