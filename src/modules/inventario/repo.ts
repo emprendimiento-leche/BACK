@@ -15,6 +15,7 @@ export type FilaStock = {
   valorizado: number;
   proximoVencimiento: string | null;
   comprometido: number;
+  porRegularizar: number;
 };
 
 /**
@@ -36,7 +37,9 @@ export function stock(db: Db, hoy: string, incluirInactivos: boolean): Promise<F
         THEN (l.cantidad_actual * l.costo_unitario + 500) / 1000 END), 0) AS valorizado,
       MIN(CASE WHEN l.fecha_vencimiento >= ${hoy} THEN l.fecha_vencimiento END) AS proximoVencimiento,
       COALESCE((SELECT SUM(pi.cantidad) FROM pedido_items pi JOIN pedidos pe ON pe.id = pi.pedido_id
-        WHERE pi.producto_id = p.id AND pe.estado IN (${comprometen})), 0) AS comprometido
+        WHERE pi.producto_id = p.id AND pe.estado IN (${comprometen})), 0) AS comprometido,
+      COALESCE((SELECT SUM(pi.cantidad_sin_lote) FROM pedido_items pi
+        WHERE pi.producto_id = p.id AND pi.cantidad_sin_lote > 0), 0) AS porRegularizar
     FROM productos p
     LEFT JOIN lotes l ON l.producto_id = p.id AND l.cantidad_actual > 0
     WHERE ${incluirInactivos ? sql`1 = 1` : sql`p.activo = 1`}
@@ -46,7 +49,8 @@ export function stock(db: Db, hoy: string, incluirInactivos: boolean): Promise<F
 
 /**
  * Por producto activo: lo encargado en pedidos abiertos (con fecha_compromiso <= `hasta` o sin
- * fecha, si se da `hasta`), el nº de pedidos y el físico no vencido. Una consulta.
+ * fecha, si se da `hasta`), el nº de pedidos, lo vendido sin lote (por regularizar) y el físico
+ * no vencido. Una consulta; entra el producto que tenga encargos o por regularizar.
  */
 export function porPedir(db: Db, hoy: string, hasta: string | undefined): Promise<FilaPorPedir[]> {
   const abiertos = sql.join(
@@ -59,15 +63,18 @@ export function porPedir(db: Db, hoy: string, hasta: string | undefined): Promis
   return db.all<FilaPorPedir>(sql`
     SELECT p.id AS productoId, p.sku, p.nombre, p.unidad,
       COALESCE(e.encargado, 0) AS encargado, COALESCE(e.pedidos, 0) AS pedidos,
+      COALESCE(r.por_regularizar, 0) AS porRegularizar,
       COALESCE((SELECT SUM(l.cantidad_actual) FROM lotes l
         WHERE l.producto_id = p.id
           AND (l.fecha_vencimiento IS NULL OR l.fecha_vencimiento >= ${hoy})), 0) AS fisico
     FROM productos p
-    JOIN (SELECT pi.producto_id, SUM(pi.cantidad) AS encargado, COUNT(DISTINCT pe.id) AS pedidos
+    LEFT JOIN (SELECT pi.producto_id, SUM(pi.cantidad) AS encargado, COUNT(DISTINCT pe.id) AS pedidos
       FROM pedido_items pi JOIN pedidos pe ON pe.id = pi.pedido_id
       WHERE pe.estado IN (${abiertos}) ${filtroFecha}
       GROUP BY pi.producto_id) e ON e.producto_id = p.id
-    WHERE p.activo = 1`);
+    LEFT JOIN (SELECT producto_id, SUM(cantidad_sin_lote) AS por_regularizar
+      FROM pedido_items WHERE cantidad_sin_lote > 0 GROUP BY producto_id) r ON r.producto_id = p.id
+    WHERE p.activo = 1 AND (e.producto_id IS NOT NULL OR r.producto_id IS NOT NULL)`);
 }
 
 export type FilaPorPedir = {
@@ -77,6 +84,7 @@ export type FilaPorPedir = {
   unidad: 'litro' | 'unidad';
   encargado: number;
   pedidos: number;
+  porRegularizar: number;
   fisico: number;
 };
 

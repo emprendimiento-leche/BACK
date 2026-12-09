@@ -269,6 +269,7 @@ const itemSi = (db: Db, donde: SQL, i: ItemCalculado, pedidoId: number | SQL) =>
         precioUnitario: k(i.precioUnitario, 'precio_unitario'),
         descuento: k(i.descuento, 'descuento'),
         subtotal: k(i.subtotal, 'subtotal'),
+        cantidadSinLote: sql<number>`0`.as('cantidad_sin_lote'),
       })
       .from(pedidos)
       .where(donde),
@@ -386,7 +387,7 @@ export type CambioEstado = {
   usuarioId: number;
   finaliza: boolean;
   /** Solo en entrega/retiro: asignaciones por item (FEFO ya calculado). */
-  salidas: { itemId: number; productoId: number; asignaciones: Asignacion[] }[];
+  salidas: { itemId: number; productoId: number; asignaciones: Asignacion[]; sinLote: number }[];
 };
 
 /**
@@ -399,8 +400,17 @@ export function cambiarEstado(db: Db, x: CambioEstado) {
   const ts = marcaUnica();
   const hecho = sql`${pedidos.id} = ${x.id} AND ${pedidos.estado} = ${x.hacia} AND ${pedidos.updatedAt} = ${ts}`;
   const hechoRaw = sql`EXISTS (SELECT 1 FROM pedidos WHERE id = ${x.id} AND estado = ${x.hacia} AND updated_at = ${ts})`;
-  const sentencias = x.salidas.flatMap((s) =>
-    s.asignaciones.flatMap((a) => [
+  const sentencias = x.salidas.flatMap((s) => [
+    // Lo que no alcanzó queda por regularizar (la entrega nunca se bloquea por stock).
+    ...(s.sinLote > 0
+      ? [
+          db
+            .update(pedidoItems)
+            .set({ cantidadSinLote: s.sinLote })
+            .where(and(eq(pedidoItems.id, s.itemId), hechoRaw)),
+        ]
+      : []),
+    ...s.asignaciones.flatMap((a) => [
       db
         .update(lotes)
         .set({ cantidadActual: sql`${lotes.cantidadActual} - ${a.cantidad}`, updatedAt: ts })
@@ -436,7 +446,7 @@ export function cambiarEstado(db: Db, x: CambioEstado) {
           .where(hecho),
       ),
     ]),
-  );
+  ]);
   const [gate, ...resto] = [
     db
       .update(pedidos)
@@ -466,23 +476,6 @@ export function cambiarEstado(db: Db, x: CambioEstado) {
   return db.batch([gate, ...resto] as [typeof gate, ...typeof resto]);
 }
 
-/** Por producto: físico no vencido (lo que hay en mano; lo encargado no lo reserva). */
-export function stockFisico(
-  db: Db,
-  productoIds: number[],
-  hoy: string,
-): Promise<{ productoId: number; fisico: number }[]> {
-  return db.all(sql`
-    SELECT p.id AS productoId,
-      COALESCE((SELECT SUM(l.cantidad_actual) FROM lotes l
-        WHERE l.producto_id = p.id
-          AND (l.fecha_vencimiento IS NULL OR l.fecha_vencimiento >= ${hoy})), 0) AS fisico
-    FROM productos p WHERE p.id IN (${sql.join(
-      productoIds.map((i) => sql`${i}`),
-      sql`, `,
-    )})`);
-}
-
 export type VentaMostrador = {
   clienteId: number | null;
   subtotal: number;
@@ -493,7 +486,12 @@ export type VentaMostrador = {
   usuarioId: number;
   items: ItemCalculado[];
   /** `itemIndex`: posición del item en `items` (el id real aún no existe). */
-  salidas: { itemIndex: number; productoId: number; asignaciones: Asignacion[] }[];
+  salidas: {
+    itemIndex: number;
+    productoId: number;
+    asignaciones: Asignacion[];
+    sinLote: number;
+  }[];
   pagos: Omit<PagoNuevo, 'tipo'>[];
 };
 
@@ -511,8 +509,16 @@ export function crearMostrador(db: Db, v: VentaMostrador) {
   const pedidoId = sql`(SELECT MAX(id) FROM pedidos)`;
   const itemId = (index: number) =>
     sql<number>`(SELECT id FROM pedido_items WHERE pedido_id = (SELECT MAX(id) FROM pedidos) ORDER BY id LIMIT 1 OFFSET ${index})`;
-  const salidas = v.salidas.flatMap((s) =>
-    s.asignaciones.flatMap((a) => [
+  const salidas = v.salidas.flatMap((s) => [
+    ...(s.sinLote > 0
+      ? [
+          db
+            .update(pedidoItems)
+            .set({ cantidadSinLote: s.sinLote })
+            .where(sql`${pedidoItems.id} = ${itemId(s.itemIndex)}`),
+        ]
+      : []),
+    ...s.asignaciones.flatMap((a) => [
       db
         .update(lotes)
         .set({ cantidadActual: sql`${lotes.cantidadActual} - ${a.cantidad}`, updatedAt: ts })
@@ -548,7 +554,7 @@ export function crearMostrador(db: Db, v: VentaMostrador) {
           .where(ultimo),
       ),
     ]),
-  );
+  ]);
   const [insertPedido, ...resto] = [
     db
       .insert(pedidos)

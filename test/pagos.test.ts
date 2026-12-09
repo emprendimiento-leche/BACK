@@ -305,7 +305,7 @@ describe('venta de mostrador', () => {
     expect(await json<PedidoR>(r)).toMatchObject({ estadoPago: 'parcial', saldo: 3000 });
   });
 
-  it('ignora lo encargado por otros pedidos (usa el físico) y exige cantidad entera', async () => {
+  it('ignora lo encargado por otros pedidos (usa el físico), no se bloquea por stock y exige cantidad entera', async () => {
     const id = await pedido(5);
     expect((await estado(id, 'confirmado')).status).toBe(200); // encarga 5; hay 5 en mano
     const ok = await mostrador({
@@ -313,18 +313,42 @@ describe('venta de mostrador', () => {
       pagos: [{ metodo: 'efectivo', monto: 7500 }],
     });
     expect(ok.status).toBe(201); // el encargo no reserva: quedan 2 en mano
+    // Quedan 2 en mano: pide 3 y 1 queda sin lote (no se bloquea por stock).
     const r = await mostrador({
       clienteId: 1,
       items: [{ productoId: 1, cantidad: 3000 }],
     });
-    expect(r.status).toBe(409);
-    expect((await json<Err>(r)).error).toMatchObject({
-      code: 'STOCK_INSUFICIENTE',
-      details: [expect.objectContaining({ productoId: 1, disponible: 2000, unidad: 'unidad' })],
-    });
+    expect(r.status).toBe(201);
+    expect((await json<{ porRegularizar: unknown[] }>(r)).porRegularizar).toEqual([
+      { productoId: 1, nombre: 'Queso fresco', unidad: 'unidad', cantidad: 1000 },
+    ]);
+    expect(await num('SELECT SUM(cantidad_sin_lote) AS n FROM pedido_items')).toBe(1000);
+    expect(await num("SELECT cantidad_actual AS n FROM lotes WHERE codigo_lote = 'Q-1'")).toBe(0);
     expect(
       (await mostrador({ clienteId: 1, items: [{ productoId: 1, cantidad: 1500 }] })).status,
     ).toBe(400);
+  });
+
+  it('sin ningún stock la venta de mostrador igual se crea: todo queda por regularizar', async () => {
+    const r = await mostrador({
+      items: [{ productoId: 2, cantidad: 2000 }],
+      pagos: [{ metodo: 'efectivo', monto: 6000 }],
+    });
+    expect(r.status).toBe(201);
+    expect(await json<{ porRegularizar: unknown[] }>(r)).toMatchObject({
+      porRegularizar: [{ productoId: 2, cantidad: 2000 }],
+    });
+    expect(await num('SELECT cantidad_sin_lote AS n FROM pedido_items')).toBe(2000);
+    expect(await num('SELECT COUNT(*) AS n FROM pedido_item_lotes')).toBe(0);
+    const hoyIso = hoy;
+    const res = await json<{ ventasSinCosto: number }>(
+      await llamar(`/reportes/resumen?desde=${hoyIso}&hasta=${hoyIso}`, { headers: como(ADMIN) }),
+    );
+    expect(res.ventasSinCosto).toBe(6000);
+    const v = await llamar(`/reportes/resumen?desde=${hoyIso}&hasta=${hoyIso}`, {
+      headers: como(VENTAS),
+    });
+    expect(await json<Record<string, unknown>>(v)).not.toHaveProperty('ventasSinCosto');
   });
 
   it('bodega no puede vender en mostrador', async () => {
@@ -362,6 +386,7 @@ describe('venta de mostrador', () => {
           {
             itemIndex: 0,
             productoId: 1,
+            sinLote: 0,
             asignaciones: [{ loteId: l?.id ?? 0, cantidad: 99000, costoUnitario: 1000 }],
           },
         ],

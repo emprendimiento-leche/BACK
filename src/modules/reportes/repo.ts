@@ -247,6 +247,19 @@ export async function resumenCosto(
   return f ?? { actual: 0, anterior: 0 };
 }
 
+/**
+ * Importe vendido sin lote asignado (parte proporcional del subtotal del item) en el período
+ * actual: su costo está incompleto hasta que una compra lo regularice.
+ */
+export async function ventasSinCosto(db: Db, corteUtc: string, hastaUtc: string) {
+  const [f] = await db.all<{ total: number }>(sql`
+    SELECT COALESCE(SUM((pi.subtotal * pi.cantidad_sin_lote + pi.cantidad / 2) / pi.cantidad), 0) AS total
+    FROM pedido_items pi JOIN pedidos p ON p.id = pi.pedido_id
+    WHERE pi.cantidad_sin_lote > 0 AND ${VENDIDO}
+      AND p.finalizado_at >= ${corteUtc} AND p.finalizado_at < ${hastaUtc}`);
+  return f?.total ?? 0;
+}
+
 export async function porCobrar(db: Db) {
   const [f] = await db.all<{ total: number }>(sql`
     SELECT COALESCE(SUM(total - total_pagado), 0) AS total

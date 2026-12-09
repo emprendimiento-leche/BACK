@@ -421,6 +421,8 @@ export type PorPedirFila = {
   nombre: string;
   unidad: 'litro' | 'unidad';
   encargado: number;
+  /** Vendido sin lote (ya entregado), pendiente de cubrir con una compra. */
+  porRegularizar: number;
   disponible: number;
   faltante: number;
   pedidos: number;

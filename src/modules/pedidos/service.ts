@@ -21,7 +21,7 @@ import type { AuthUser, Db } from '../../env.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
 import { resumenDeItems } from '../../lib/resumen.ts';
 import * as pagosRepo from '../pagos/repo.ts';
-import { asignarFEFO } from './fefo.ts';
+import { planificarFEFO } from './fefo.ts';
 import * as repo from './repo.ts';
 
 const invalido = (message: string, details?: unknown) =>
@@ -232,24 +232,28 @@ export async function actualizar(db: Db, id: number, input: PedidoCreate, user: 
   return obtener(db, id, user);
 }
 
-type FaltaStock = {
-  productoId: number;
-  nombre: string;
-  unidad: string;
-  solicitado: number;
-  disponible: number;
-};
+/** Lo vendido sin lote, sumado por producto, para avisar en la respuesta. */
+type PorRegularizar = { productoId: number; nombre: string; unidad: string; cantidad: number };
 
-const stockInsuficiente = (details: FaltaStock[]) =>
-  new AppError('STOCK_INSUFICIENTE', 'Stock insuficiente para el pedido', 409, details);
-
-const sinStockParaEntregar = (details: FaltaStock[]) =>
-  new AppError(
-    'STOCK_INSUFICIENTE',
-    'No hay stock para entregar: registra la compra primero',
-    409,
-    details,
-  );
+function resumirPorRegularizar(
+  items: readonly { productoId: number; nombreProducto: string; unidad: string }[],
+  sinLote: readonly { productoId: number; sinLote: number }[],
+): PorRegularizar[] {
+  const porProducto = new Map<number, PorRegularizar>();
+  for (const s of sinLote) {
+    if (s.sinLote <= 0) continue;
+    const item = items.find((i) => i.productoId === s.productoId);
+    const fila = porProducto.get(s.productoId) ?? {
+      productoId: s.productoId,
+      nombre: item?.nombreProducto ?? '',
+      unidad: item?.unidad ?? 'unidad',
+      cantidad: 0,
+    };
+    fila.cantidad += s.sinLote;
+    porProducto.set(s.productoId, fila);
+  }
+  return [...porProducto.values()];
+}
 
 export async function cambiarEstado(db: Db, id: number, input: CambioEstadoInput, user: AuthUser) {
   const [p] = await repo.cabecera(db, id);
@@ -277,9 +281,13 @@ export async function cambiarEstado(db: Db, id: number, input: CambioEstadoInput
 
   const hoy = hoyLima();
   let salidas: repo.CambioEstado['salidas'] = [];
-  // Confirmar no exige stock (venta por encargo): solo la salida física lo exige.
+  let porRegularizar: PorRegularizar[] = [];
+  // Ninguna venta se bloquea por stock: se descuenta lo que hay y lo demás queda por regularizar.
   if (hacia === 'entregado' || hacia === 'retirado') {
-    salidas = await planificarSalidas(db, id, hoy);
+    const items = await repo.items(db, id);
+    const lotes = await repo.lotesFEFO(db, [...new Set(items.map((i) => i.productoId))], hoy);
+    salidas = planificarFEFO(items, lotes);
+    porRegularizar = resumirPorRegularizar(items, salidas);
   }
 
   const [gate] = await repo.cambiarEstado(db, {
@@ -294,44 +302,12 @@ export async function cambiarEstado(db: Db, id: number, input: CambioEstadoInput
   if (gate.length === 0) {
     throw new AppError('CONFLICT', 'El pedido cambió mientras se actualizaba; reintenta', 409);
   }
-  return obtener(db, id, user);
-}
-
-/** FEFO por item, descontando de una copia en memoria lo ya asignado a items previos. */
-async function planificarSalidas(db: Db, id: number, hoy: string) {
-  const items = await repo.items(db, id);
-  const productoIds = [...new Set(items.map((i) => i.productoId))];
-  const todos = await repo.lotesFEFO(db, productoIds, hoy);
-  const restante = new Map(todos.map((l) => [l.id, l.cantidadActual]));
-  const faltas: FaltaStock[] = [];
-  const salidas: repo.CambioEstado['salidas'] = [];
-  for (const item of items) {
-    const delProducto = todos
-      .filter((l) => l.productoId === item.productoId)
-      .map((l) => ({ ...l, cantidadActual: restante.get(l.id) ?? 0 }));
-    const { asignaciones, faltante } = asignarFEFO(delProducto, item.cantidad);
-    if (faltante > 0) {
-      faltas.push({
-        productoId: item.productoId,
-        nombre: item.nombreProducto,
-        unidad: item.unidad,
-        solicitado: item.cantidad,
-        disponible: item.cantidad - faltante,
-      });
-      continue;
-    }
-    for (const a of asignaciones) {
-      restante.set(a.loteId, (restante.get(a.loteId) ?? 0) - a.cantidad);
-    }
-    salidas.push({ itemId: item.id, productoId: item.productoId, asignaciones });
-  }
-  if (faltas.length > 0) throw sinStockParaEntregar(faltas);
-  return salidas;
+  return { ...(await obtener(db, id, user)), porRegularizar };
 }
 
 /**
  * Venta de mostrador: pedido `entregado` desde el inicio, FEFO y pagos en un único batch.
- * Se valida contra el físico no vencido; los pedidos encargados no lo reservan.
+ * Nunca se bloquea por stock: lo que no alcanza queda por regularizar en el item.
  */
 export async function crearMostrador(db: Db, input: VentaMostradorCreate, user: AuthUser) {
   if (input.clienteId !== undefined) {
@@ -369,52 +345,11 @@ export async function crearMostrador(db: Db, input: VentaMostradorCreate, user: 
   }
 
   const hoy = hoyLima();
-  const productoIds = [...new Set(items.map((i) => i.productoId))];
-  const [stock, todos] = await Promise.all([
-    repo.stockFisico(db, productoIds, hoy),
-    repo.lotesFEFO(db, productoIds, hoy),
-  ]);
-  const disponible = new Map(stock.map((s) => [s.productoId, s.fisico]));
-  const faltas: FaltaStock[] = [];
-  for (const id of productoIds) {
-    const delProducto = items.filter((i) => i.productoId === id);
-    const solicitado = delProducto.reduce((t, i) => t + i.cantidad, 0);
-    const libre = Math.max(disponible.get(id) ?? 0, 0);
-    if (solicitado > libre) {
-      faltas.push({
-        productoId: id,
-        nombre: delProducto[0]?.nombreProducto ?? '',
-        unidad: delProducto[0]?.unidad ?? 'unidad',
-        solicitado,
-        disponible: libre,
-      });
-    }
-  }
-  if (faltas.length > 0) throw stockInsuficiente(faltas);
-
-  const restante = new Map(todos.map((l) => [l.id, l.cantidadActual]));
-  const salidas: repo.VentaMostrador['salidas'] = [];
-  for (const [itemIndex, item] of items.entries()) {
-    const delProducto = todos
-      .filter((l) => l.productoId === item.productoId)
-      .map((l) => ({ ...l, cantidadActual: restante.get(l.id) ?? 0 }));
-    const { asignaciones, faltante } = asignarFEFO(delProducto, item.cantidad);
-    if (faltante > 0) {
-      throw stockInsuficiente([
-        {
-          productoId: item.productoId,
-          nombre: item.nombreProducto,
-          unidad: item.unidad,
-          solicitado: item.cantidad,
-          disponible: item.cantidad - faltante,
-        },
-      ]);
-    }
-    for (const a of asignaciones) {
-      restante.set(a.loteId, (restante.get(a.loteId) ?? 0) - a.cantidad);
-    }
-    salidas.push({ itemIndex, productoId: item.productoId, asignaciones });
-  }
+  const lotes = await repo.lotesFEFO(db, [...new Set(items.map((i) => i.productoId))], hoy);
+  const salidas = planificarFEFO(
+    items.map((i, index) => ({ id: index, productoId: i.productoId, cantidad: i.cantidad })),
+    lotes,
+  ).map(({ itemId, ...resto }) => ({ itemIndex: itemId, ...resto }));
 
   const [creado] = await repo.crearMostrador(db, {
     clienteId: input.clienteId ?? null,
@@ -430,5 +365,8 @@ export async function crearMostrador(db: Db, input: VentaMostradorCreate, user: 
   });
   const id = creado[0]?.id;
   if (id === undefined) throw new AppError('INTERNAL_ERROR', 'No se pudo crear la venta', 500);
-  return obtener(db, id, user);
+  return {
+    ...(await obtener(db, id, user)),
+    porRegularizar: resumirPorRegularizar(items, salidas),
+  };
 }

@@ -81,7 +81,7 @@ async function invariantes(pedidoId: number) {
   const r = await env.DB.prepare(
     `SELECT pi.id, pi.cantidad, COALESCE(SUM(pil.cantidad),0) AS asignado
      FROM pedido_items pi LEFT JOIN pedido_item_lotes pil ON pil.pedido_item_id = pi.id
-     WHERE pi.pedido_id = ? GROUP BY pi.id HAVING pi.cantidad <> asignado`,
+     WHERE pi.pedido_id = ? GROUP BY pi.id HAVING pi.cantidad - pi.cantidad_sin_lote <> asignado`,
   )
     .bind(pedidoId)
     .all();
@@ -226,7 +226,7 @@ describe('ciclo de despacho con FEFO', () => {
     await invariantes(p.id);
   });
 
-  it('nunca usa lotes vencidos: si el físico no vencido no alcanza, 409 y no cambia nada', async () => {
+  it('nunca usa lotes vencidos: entrega lo no vencido y deja el resto por regularizar', async () => {
     const p = await nuevo(despacho([{ productoId: 3, cantidad: 18000 }]));
     for (const e of ['confirmado', 'preparado', 'enviado']) await estado(p.id, e);
     // El lote vigente vence ayer: quedan 15 L no vencidos.
@@ -234,25 +234,36 @@ describe('ciclo de despacho con FEFO', () => {
       .bind(sumarDias(hoy, -1))
       .run();
     const r = await estado(p.id, 'entregado');
-    expect(r.status).toBe(409);
-    const e = (await r.json()) as Err;
-    expect(e.error.code).toBe('STOCK_INSUFICIENTE');
-    expect(e.error.details).toEqual([
-      {
-        productoId: 3,
-        nombre: 'Yogurt fresa',
-        unidad: 'litro',
-        solicitado: 18000,
-        disponible: 15000,
-      },
+    expect(r.status).toBe(200);
+    const v = (await r.json()) as Pedido & { porRegularizar: unknown };
+    expect(v.estado).toBe('entregado');
+    expect(v.porRegularizar).toEqual([
+      { productoId: 3, nombre: 'Yogurt fresa', unidad: 'litro', cantidad: 3000 },
     ]);
-    expect((await ver(p.id)).estado).toBe('enviado');
-    expect(
-      await num("SELECT COUNT(*) AS n FROM movimientos_inventario WHERE tipo = 'salida_venta'"),
-    ).toBe(0);
+    expect(await num('SELECT cantidad_sin_lote AS n FROM pedido_items')).toBe(3000);
     expect(
       await num("SELECT cantidad_actual AS n FROM lotes WHERE codigo_lote = 'Y-VENCIDO'"),
     ).toBe(10000);
+    expect(
+      await num("SELECT cantidad_actual AS n FROM lotes WHERE codigo_lote = 'Y-VIGENTE'"),
+    ).toBe(5000);
+    await invariantes(p.id);
+  });
+
+  it('con stock parcial asigna lo que hay y el resto queda sin lote; con stock completo no', async () => {
+    const p = await nuevo(despacho([{ productoId: 1, cantidad: 7000 }]));
+    for (const e of ['confirmado', 'preparado', 'enviado']) await estado(p.id, e);
+    const r = await estado(p.id, 'entregado'); // hay 5 u
+    const v = (await r.json()) as Pedido & { porRegularizar: { cantidad: number }[] };
+    expect(v.porRegularizar.map((x) => x.cantidad)).toEqual([2000]);
+    expect(v.items[0]?.lotes.map((l) => l.cantidad)).toEqual([5000]);
+    expect(await num('SELECT cantidad_sin_lote AS n FROM pedido_items')).toBe(2000);
+    await invariantes(p.id);
+
+    const q = await nuevo(despacho([{ productoId: 3, cantidad: 1000 }]));
+    for (const e of ['confirmado', 'preparado', 'enviado']) await estado(q.id, e);
+    const rq = (await (await estado(q.id, 'entregado')).json()) as { porRegularizar: unknown[] };
+    expect(rq.porRegularizar).toEqual([]);
   });
 
   it('un lote que no alcanza al ejecutar (CHECK) da 409 y no deja datos parciales', async () => {
@@ -282,35 +293,45 @@ describe('stock comprometido y confirmación', () => {
     expect((await ver(c.id)).estado).toBe('confirmado');
   });
 
-  it('entregar y retirar sin stock dan 409 con detalle; tras registrar la compra, entrega', async () => {
+  it('entregar y retirar sin stock funcionan; la compra posterior regulariza, lo más antiguo primero', async () => {
     const p = await nuevo(despacho([{ productoId: 2, cantidad: 4000 }]));
     for (const e of ['confirmado', 'preparado', 'enviado']) await estado(p.id, e);
     const r = await estado(p.id, 'entregado');
-    expect(r.status).toBe(409);
-    expect(((await r.json()) as Err).error).toMatchObject({
-      code: 'STOCK_INSUFICIENTE',
-      message: 'No hay stock para entregar: registra la compra primero',
-      details: [
-        {
-          productoId: 2,
-          nombre: 'Queso andino',
-          unidad: 'unidad',
-          solicitado: 4000,
-          disponible: 0,
-        },
-      ],
-    });
-    expect((await ver(p.id)).estado).toBe('enviado');
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { porRegularizar: unknown }).porRegularizar).toEqual([
+      { productoId: 2, nombre: 'Queso andino', unidad: 'unidad', cantidad: 4000 },
+    ]);
 
     const r2 = await nuevo({
       tipoEntrega: 'retiro',
       clienteId: 1,
-      items: [{ productoId: 2, cantidad: 1000 }],
+      items: [{ productoId: 2, cantidad: 3000 }],
     });
     for (const e of ['confirmado', 'preparado', 'listo_retiro']) await estado(r2.id, e);
-    const rr = await estado(r2.id, 'retirado');
-    expect(rr.status).toBe(409);
-    expect(((await rr.json()) as Err).error.code).toBe('STOCK_INSUFICIENTE');
+    expect((await estado(r2.id, 'retirado')).status).toBe(200);
+    expect(await num('SELECT SUM(cantidad_sin_lote) AS n FROM pedido_items')).toBe(7000);
+
+    const stock = async () =>
+      (
+        (await (await llamar('/inventario/stock', { headers: como(ADMIN) })).json()) as {
+          productoId: number;
+          fisico: number;
+          porRegularizar: number;
+          disponible: number;
+        }[]
+      ).find((x) => x.productoId === 2);
+    expect(await stock()).toMatchObject({ fisico: 0, porRegularizar: 7000, disponible: -7000 });
+    const pp = (await (await llamar('/inventario/por-pedir', { headers: como(ADMIN) })).json()) as {
+      productoId: number;
+      encargado: number;
+      porRegularizar: number;
+      faltante: number;
+    }[];
+    expect(pp.find((x) => x.productoId === 2)).toMatchObject({
+      encargado: 0,
+      porRegularizar: 7000,
+      faltante: 7000,
+    });
 
     await env.DB.prepare("INSERT INTO proveedores (nombre) VALUES ('Establo')").run();
     const compra = await llamar('/compras', {
@@ -330,9 +351,44 @@ describe('stock comprometido y confirmación', () => {
       },
     });
     expect(compra.status).toBe(201);
-    expect(((await (await estado(p.id, 'entregado')).json()) as Pedido).estado).toBe('entregado');
-    expect(((await (await estado(r2.id, 'retirado')).json()) as Pedido).estado).toBe('retirado');
+    // El pedido más antiguo (despacho) se cubre completo; el retiro recibe lo que queda.
+    const filas = (
+      await env.DB.prepare(
+        'SELECT pedido_id AS p, cantidad_sin_lote AS s FROM pedido_items ORDER BY id',
+      ).all()
+    ).results;
+    expect(filas).toEqual([
+      { p: p.id, s: 0 },
+      { p: r2.id, s: 2000 },
+    ]);
     expect(await lotesDescuadrados()).toEqual([]);
+    expect(await num('SELECT cantidad_actual AS n FROM lotes WHERE producto_id = 2')).toBe(0);
+    const pil = (
+      await env.DB.prepare(
+        'SELECT pedido_item_id AS i, cantidad AS c, costo_unitario AS k FROM pedido_item_lotes ORDER BY id',
+      ).all()
+    ).results;
+    expect(pil).toEqual([
+      { i: 1, c: 4000, k: 1500 },
+      { i: 2, c: 1000, k: 1500 },
+    ]);
+    const movs = (
+      await env.DB.prepare(
+        "SELECT cantidad AS c, referencia_id AS r, motivo AS m FROM movimientos_inventario WHERE tipo = 'salida_venta' ORDER BY id",
+      ).all()
+    ).results;
+    expect(movs).toEqual([
+      { c: -4000, r: p.id, m: 'Regularización de venta sin stock' },
+      { c: -1000, r: r2.id, m: 'Regularización de venta sin stock' },
+    ]);
+    expect(await stock()).toMatchObject({ fisico: 0, porRegularizar: 2000, disponible: -2000 });
+    // El lote ya cubrió ventas: la compra no se puede anular.
+    const an = await llamar('/compras/1/anular', {
+      method: 'POST',
+      headers: como(ADMIN),
+      json: { motivo: 'error de digitación' },
+    });
+    expect(an.status).toBe(409);
   });
 
   it('cancelar libera el comprometido y registra la nota', async () => {

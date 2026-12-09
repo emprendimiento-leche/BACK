@@ -10,6 +10,7 @@ import {
 import type { AuthUser, Db } from '../../env.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
 import { paginar } from '../../lib/page.ts';
+import { planificarRegularizacion } from './regularizar.ts';
 import * as repo from './repo.ts';
 
 export async function listar(db: Db, f: Parameters<typeof repo.listar>[1]) {
@@ -78,6 +79,26 @@ export async function crear(db: Db, input: CompraCreate, user: AuthUser) {
     };
   });
 
+  // Los lotes nuevos (no vencidos) cubren primero lo vendido sin stock, lo más antiguo primero.
+  const hoy = hoyLima();
+  const pendientes = await repo.pendientesDeRegularizar(db, ids);
+  const cobertura = planificarRegularizacion(
+    pendientes,
+    items.flatMap((i, ref) =>
+      i.fechaVencimiento !== null && i.fechaVencimiento < hoy
+        ? []
+        : [
+            {
+              ref,
+              productoId: i.productoId,
+              fechaVencimiento: i.fechaVencimiento,
+              cantidad: i.cantidad,
+              costoUnitario: i.costoUnitario,
+            },
+          ],
+    ),
+  );
+
   const [creada] = await repo.crear(
     db,
     {
@@ -89,6 +110,7 @@ export async function crear(db: Db, input: CompraCreate, user: AuthUser) {
       usuarioId: user.id,
     },
     items,
+    cobertura,
   );
   const id = creada[0]?.id;
   if (id === undefined) throw new AppError('INTERNAL_ERROR', 'No se pudo crear la compra', 500);

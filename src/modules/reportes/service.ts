@@ -31,11 +31,12 @@ export async function resumen(db: Db, user: AuthUser, q: RangoQuery) {
   const admin = esAdmin(user);
   const args = [previo.desdeUtc, actual.desdeUtc, actual.hastaUtc] as const;
 
-  const [v, cobrado, unidades, costo, deuda, abiertos, dias, stock] = await Promise.all([
+  const [v, cobrado, unidades, costo, sinCosto, deuda, abiertos, dias, stock] = await Promise.all([
     repo.resumenVentas(db, ...args),
     repo.resumenCobrado(db, ...args),
     repo.resumenUnidades(db, ...args),
     admin ? repo.resumenCosto(db, ...args) : Promise.resolve(null),
+    admin ? repo.ventasSinCosto(db, actual.desdeUtc, actual.hastaUtc) : Promise.resolve(null),
     repo.porCobrar(db),
     repo.abiertosPorEstado(db),
     configuracion.diasPorVencer(db),
@@ -69,6 +70,8 @@ export async function resumen(db: Db, user: AuthUser, q: RangoQuery) {
       cobrado.actual,
       costo?.actual,
     ),
+    // Solo admin: ventas sin lote aún no regularizadas (el margen del período está inflado).
+    ...(sinCosto === null ? {} : { ventasSinCosto: sinCosto }),
     anterior: metricas(ant, v.ventasAnt, v.pedidosAnt, cobrado.anterior, costo?.anterior),
     unidades: unidades
       .filter((u) => u.actual > 0 || u.anterior > 0)

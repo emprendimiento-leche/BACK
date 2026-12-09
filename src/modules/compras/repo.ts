@@ -3,6 +3,8 @@ import {
   compras,
   lotes,
   movimientosInventario,
+  pedidoItemLotes,
+  pedidoItems,
   productos,
   proveedores,
   usuarios,
@@ -10,6 +12,7 @@ import {
 import { and, desc, eq, gt, gte, lt, lte, type SQL, sql } from 'drizzle-orm';
 import type { Db } from '../../env.ts';
 import { marcaUnica } from '../../lib/marca.ts';
+import type { Cobertura, Pendiente } from './regularizar.ts';
 
 const ahora = sql`strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
@@ -117,6 +120,23 @@ export const lotesDeCompra = (db: Db, compraId: number) =>
     .where(eq(compraItems.compraId, compraId));
 
 /**
+ * Items entregados con parte sin lote de los productos dados, las ventas más antiguas primero
+ * (por `finalizado_at`, luego id de item). Usa `pedido_items_sin_lote_idx`.
+ */
+export function pendientesDeRegularizar(db: Db, productoIds: number[]): Promise<Pendiente[]> {
+  return db.all<Pendiente>(sql`
+    SELECT pi.id AS itemId, pi.pedido_id AS pedidoId, pi.producto_id AS productoId,
+      pi.cantidad_sin_lote AS cantidadSinLote
+    FROM pedido_items pi JOIN pedidos pe ON pe.id = pi.pedido_id
+    WHERE pi.cantidad_sin_lote > 0
+      AND pi.producto_id IN (${sql.join(
+        productoIds.map((i) => sql`${i}`),
+        sql`, `,
+      )})
+    ORDER BY pe.finalizado_at, pi.id`);
+}
+
+/**
  * Crea compra, items, lotes y movimientos en UN batch (D1 lo ejecuta en serie y en una
  * sola transacción, sin intercalar otras escrituras). Encadenado de ids:
  *  1. La compra se inserta con `RETURNING id`.
@@ -125,6 +145,9 @@ export const lotesDeCompra = (db: Db, compraId: number) =>
  *  3. Lotes y movimientos se crean con `INSERT ... SELECT` por claves reales
  *     (lotes.compra_item_id -> compra_items.id), sin depender del orden ni del código de lote.
  * Una sentencia por item (y no un INSERT multifila) para respetar el límite de 100 parámetros.
+ *  4. `cobertura` regulariza ventas sin stock en el mismo batch: el lote nuevo se ubica por la
+ *     posición de su item en la compra (`ref`); el CHECK `cantidad_sin_lote >= 0` revierte
+ *     todo si otra escritura ya cubrió ese pendiente.
  */
 export function crear(
   db: Db,
@@ -137,8 +160,38 @@ export function crear(
     usuarioId: number;
   },
   lista: ItemCalculado[],
+  cobertura: Cobertura[] = [],
 ) {
   const compraId = sql`(SELECT MAX(id) FROM compras)`;
+  const loteDe = (ref: number) =>
+    sql<number>`(SELECT id FROM lotes WHERE compra_item_id = (SELECT id FROM compra_items WHERE compra_id = (SELECT MAX(id) FROM compras) ORDER BY id LIMIT 1 OFFSET ${ref}))`;
+  const regularizar = cobertura.flatMap((x) => [
+    db.insert(pedidoItemLotes).values({
+      pedidoItemId: x.itemId,
+      loteId: loteDe(x.ref),
+      cantidad: x.cantidad,
+      costoUnitario: x.costoUnitario,
+    }),
+    db.insert(movimientosInventario).values({
+      productoId: x.productoId,
+      loteId: loteDe(x.ref),
+      tipo: 'salida_venta',
+      cantidad: -x.cantidad,
+      costoUnitario: x.costoUnitario,
+      referenciaTipo: 'pedido',
+      referenciaId: x.pedidoId,
+      motivo: 'Regularización de venta sin stock',
+      usuarioId: c.usuarioId,
+    }),
+    db
+      .update(lotes)
+      .set({ cantidadActual: sql`${lotes.cantidadActual} - ${x.cantidad}` })
+      .where(sql`${lotes.id} = ${loteDe(x.ref)}`),
+    db
+      .update(pedidoItems)
+      .set({ cantidadSinLote: sql`${pedidoItems.cantidadSinLote} - ${x.cantidad}` })
+      .where(eq(pedidoItems.id, x.itemId)),
+  ]);
   const [insertCompra, ...resto] = [
     db
       .insert(compras)
@@ -185,6 +238,7 @@ export function crear(
         .innerJoin(compraItems, eq(compraItems.id, lotes.compraItemId))
         .where(sql`${compraItems.compraId} = ${compraId}`),
     ),
+    ...regularizar,
   ];
   return db.batch([insertCompra, ...resto] as [typeof insertCompra, ...typeof resto]);
 }

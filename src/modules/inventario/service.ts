@@ -24,8 +24,9 @@ import * as repo from './repo.ts';
 export async function stock(db: Db, q: StockQuery) {
   const filas = await repo.stock(db, hoyLima(), q.incluirInactivos);
   return filas.map((f) => {
-    const { comprometido } = f;
-    const disponible = f.fisico - comprometido;
+    const { comprometido, porRegularizar } = f;
+    // Lo vendido sin lote ya salió: se resta del físico y el disponible puede ser negativo.
+    const disponible = f.fisico - comprometido - porRegularizar;
     return {
       productoId: f.id,
       sku: f.sku,
@@ -35,6 +36,7 @@ export async function stock(db: Db, q: StockQuery) {
       fisico: f.fisico,
       vencido: f.vencido,
       comprometido,
+      porRegularizar,
       disponible,
       stockMinimo: f.stockMinimo,
       bajoMinimo: f.stockMinimo > 0 && disponible < f.stockMinimo,
@@ -44,7 +46,7 @@ export async function stock(db: Db, q: StockQuery) {
   });
 }
 
-/** Lo que falta comprar: encargado en pedidos abiertos menos el físico no vencido. */
+/** Lo que falta comprar: encargado en pedidos abiertos + por regularizar − físico no vencido. */
 export async function porPedir(db: Db, q: PorPedirQuery): Promise<PorPedirFila[]> {
   const filas = await repo.porPedir(db, hoyLima(), q.hasta);
   return filas
@@ -54,8 +56,9 @@ export async function porPedir(db: Db, q: PorPedirQuery): Promise<PorPedirFila[]
       nombre: f.nombre,
       unidad: f.unidad,
       encargado: f.encargado,
+      porRegularizar: f.porRegularizar,
       disponible: f.fisico,
-      faltante: Math.max(0, f.encargado - f.fisico),
+      faltante: Math.max(0, f.encargado + f.porRegularizar - f.fisico),
       pedidos: f.pedidos,
     }))
     .sort((a, b) => b.faltante - a.faltante || a.nombre.localeCompare(b.nombre));
