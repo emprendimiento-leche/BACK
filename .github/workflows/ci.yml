@@ -1,7 +1,6 @@
-# REPOS_TOKEN es OPCIONAL: los repos son publicos y basta el GITHUB_TOKEN por defecto
-# para clonar los hermanos. Solo hace falta si los repos pasan a ser privados: un
-# fine-grained PAT (Resource owner: emprendimiento-leche) con Contents = Read-only
-# sobre DB (Settings > Secrets and variables > Actions).
+# DB es privado: se clona con una deploy key de solo lectura (secreto DB_DEPLOY_KEY,
+# cuya clave publica esta en DB > Settings > Deploy keys). Los demas hermanos son publicos.
+# Los hermanos se clonan de la misma rama: develop, main o la base del PR.
 #
 # Despliegue: un push a main que pasa el gate publica en Cloudflare (pasos finales de
 # verify). develop y los PR solo corren las comprobaciones. Secretos del despliegue:
@@ -23,9 +22,8 @@ permissions:
   contents: read
 
 env:
-  # Rama del evento; los hermanos usan la misma si existe, si no, develop
-  # (en main, los hermanos son main; mientras no exista, develop).
-  EVENT_BRANCH: ${{ github.head_ref || github.ref_name }}
+  # develop, main o la rama base del PR; existen en los tres repos.
+  SIBLING_REF: ${{ github.base_ref || github.ref_name }}
 
 jobs:
   verify:
@@ -37,27 +35,11 @@ jobs:
         with:
           path: BACK
 
-      - name: Elegir rama del hermano DB
-        id: sibling
-        env:
-          REPOS_TOKEN: ${{ secrets.REPOS_TOKEN }}
-        run: |
-          if [ -n "$REPOS_TOKEN" ]; then
-            url="https://x-access-token:${REPOS_TOKEN}@github.com/emprendimiento-leche/DB.git"
-          else
-            url="https://github.com/emprendimiento-leche/DB.git"
-          fi
-          if git ls-remote --exit-code --heads "$url" "$EVENT_BRANCH" >/dev/null 2>&1; then
-            echo "db_ref=$EVENT_BRANCH" >> "$GITHUB_OUTPUT"
-          else
-            echo "db_ref=develop" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v4
         with:
           repository: emprendimiento-leche/DB
-          ref: ${{ steps.sibling.outputs.db_ref }}
-          token: ${{ secrets.REPOS_TOKEN || github.token }}
+          ref: ${{ env.SIBLING_REF }}
+          ssh-key: ${{ secrets.DB_DEPLOY_KEY }}
           path: DB
 
       - uses: actions/setup-node@v4
