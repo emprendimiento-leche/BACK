@@ -7,6 +7,7 @@ import { onError } from '../src/lib/errors.ts';
 import {
   aTitulo,
   type DatosExternos,
+  nombreReniec,
   type ProveedorDocumentos,
   proveedorDecolecta,
 } from '../src/modules/consultas/proveedor.ts';
@@ -45,6 +46,7 @@ function appCon(proveedor: ProveedorDocumentos | null, email = 'admin@leche.loca
         email,
         nombre: 'T',
         rol: email.startsWith('admin') ? 'admin' : 'ventas',
+        debeCambiarPassword: false,
       });
       if (proveedor) c.set('proveedorDocumentos', proveedor);
       await next();
@@ -268,6 +270,14 @@ describe('adaptador Decolecta', () => {
   });
 });
 
+describe('nombreReniec', () => {
+  it('ordena nombres y apellidos en Title Case con partículas en minúscula', () => {
+    expect(nombreReniec('JUAN CARLOS', 'PEREZ', 'QUISPE')).toBe('Juan Carlos Perez Quispe');
+    expect(nombreReniec('MARIA', 'DE LA CRUZ', null)).toBe('Maria de la Cruz');
+    expect(nombreReniec('DE', 'LA ROSA')).toBe('De la Rosa');
+  });
+});
+
 describe('demo, sin token y secreto', () => {
   it('demo funciona solo en development y es determinista', async () => {
     const a = await json<Resp>(
@@ -284,6 +294,17 @@ describe('demo, sin token y secreto', () => {
       }),
     );
     expect(b.datos).toEqual(a.datos);
+  });
+
+  it('demo no se cachea: dos consultas seguidas devuelven fuente demo', async () => {
+    const pedir = async () =>
+      json<Resp>(
+        await llamar('/consultas/documento?tipo=DNI&numero=12345678', {
+          vars: { DOCUMENTO_API_MODO: 'demo' },
+        }),
+      );
+    expect((await pedir()).fuente).toBe('demo');
+    expect((await pedir()).fuente).toBe('demo');
   });
 
   it('demo de RUC trae dirección en Cajamarca', async () => {

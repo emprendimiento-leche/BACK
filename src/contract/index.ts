@@ -1,4 +1,5 @@
 export * from './admin.ts';
+export * from './auth.ts';
 export * from './cantidades.ts';
 export * from './constantes.ts';
 export * from './documentos.ts';

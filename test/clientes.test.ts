@@ -89,3 +89,31 @@ describe('clientes', () => {
     expect((await patch('/clientes/999', { nombre: 'N' })).status).toBe(404);
   });
 });
+
+describe('búsqueda sin tildes', () => {
+  it('ignora tildes, ñ y mayúsculas acentuadas; teléfono sigue literal', async () => {
+    for (const [nombre, telefono] of [
+      ['María Vásquez', '911000001'],
+      ['Juan PEÑA', '911000002'],
+      ['ÁNGEL Díaz', '911000003'],
+    ] as const) {
+      expect((await post('/clientes', { nombre, telefono })).status).toBe(201);
+    }
+    const buscar = async (q: string) =>
+      (
+        (await (
+          await llamar(`/clientes?q=${encodeURIComponent(q)}`, {
+            headers: como('admin@leche.local'),
+          })
+        ).json()) as {
+          items: { nombre: string }[];
+        }
+      ).items.map((c) => c.nombre);
+    expect(await buscar('vasquez')).toContain('María Vásquez');
+    expect(await buscar('Vásquez')).toContain('María Vásquez');
+    expect(await buscar('PENA')).toContain('Juan PEÑA');
+    expect(await buscar('angel')).toContain('ÁNGEL Díaz');
+    expect(await buscar('Ñ')).toContain('Juan PEÑA');
+    expect(await buscar('911000002')).toEqual(['Juan PEÑA']);
+  });
+});

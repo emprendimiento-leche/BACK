@@ -13,5 +13,5 @@
     }
   ],
   // Sin ruta pública: FRONT llega por Service Binding. Secretos solo en .dev.vars.
-  "vars": { "ENVIRONMENT": "production", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" }
+  "vars": { "ENVIRONMENT": "production" }
 }

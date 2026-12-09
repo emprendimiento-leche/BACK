@@ -1,6 +1,7 @@
-import type { UsuarioCreate, UsuarioUpdate } from '../../contract/index.ts';
+import type { RestablecerPassword, UsuarioCreate, UsuarioUpdate } from '../../contract/index.ts';
 import type { AuthUser, Db } from '../../env.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
+import { hashPassword } from '../../lib/password.ts';
 import * as repo from './repo.ts';
 
 export const listar = (db: Db) => repo.listar(db);
@@ -12,7 +13,9 @@ async function obtener(db: Db, id: number) {
 }
 
 export async function crear(db: Db, input: UsuarioCreate, actor: AuthUser) {
-  const [alta] = await repo.crear(db, input, actor.id);
+  const { passwordTemporal, ...datos } = input;
+  const passwordHash = await hashPassword(passwordTemporal);
+  const [alta] = await repo.crear(db, { ...datos, passwordHash }, actor.id);
   const id = alta[0]?.id;
   if (id === undefined) throw new AppError('INTERNAL_ERROR', 'No se pudo crear el usuario', 500);
   return obtener(db, id);
@@ -52,5 +55,22 @@ export async function actualizar(db: Db, id: number, input: UsuarioUpdate, actor
   if (gate.length === 0) {
     throw new AppError('ULTIMO_ADMIN', 'Debe quedar al menos un administrador activo', 422);
   }
+  return obtener(db, id);
+}
+
+export async function restablecerPassword(
+  db: Db,
+  id: number,
+  input: RestablecerPassword,
+  actor: AuthUser,
+) {
+  await obtener(db, id);
+  const [gate] = await repo.restablecerPassword(
+    db,
+    id,
+    await hashPassword(input.passwordTemporal),
+    actor.id,
+  );
+  if (gate.length === 0) throw notFound('Usuario');
   return obtener(db, id);
 }

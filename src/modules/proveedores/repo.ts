@@ -16,7 +16,7 @@ export function listar(
   },
 ) {
   const where: (SQL | undefined)[] = [
-    buscar(f.q, [proveedores.nombre, proveedores.documento, proveedores.contacto]),
+    buscar(f.q, [proveedores.nombre, proveedores.contacto], [proveedores.documento]),
   ];
   if (f.activo !== undefined) where.push(eq(proveedores.activo, f.activo));
   if (f.cursor) where.push(gt(proveedores.id, f.cursor));

@@ -25,7 +25,7 @@ export function listar(
   },
 ) {
   const where: (SQL | undefined)[] = [
-    buscar(f.q, [productos.nombre, productos.sku, productos.codigoBarras]),
+    buscar(f.q, [productos.nombre], [productos.sku, productos.codigoBarras]),
   ];
   if (f.categoriaId) where.push(eq(productos.categoriaId, f.categoriaId));
   if (f.activo !== undefined) where.push(eq(productos.activo, f.activo));

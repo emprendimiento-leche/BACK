@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CLAVES_PLANTILLA,
   ESTADOS_PEDIDO,
+  listaPedidos,
   PLANTILLAS_WHATSAPP_DEFAULT,
   plantillaPara,
   renderPlantilla,
@@ -86,5 +87,23 @@ describe('urlWhatsApp', () => {
   });
   it('teléfono inválido da null', () => {
     expect(urlWhatsApp('123', 'x')).toBeNull();
+  });
+});
+
+describe('listaPedidos', () => {
+  it('singular, dos y tres o más', () => {
+    expect(listaPedidos([1025])).toBe('tu pedido #1025');
+    expect(listaPedidos([1025, 2])).toBe('tus pedidos #1025 y #2');
+    expect(listaPedidos([1, 2, 3])).toBe('tus pedidos #1, #2 y #3');
+    expect(listaPedidos([])).toBe('');
+  });
+
+  it('el cobro usa {pedidos}; {pedido} y plantillas antiguas siguen funcionando', () => {
+    const cobro = PLANTILLAS_WHATSAPP_DEFAULT.wa_cobro;
+    expect(renderPlantilla(cobro, { pedidos: listaPedidos([1, 2]), saldo: 'S/ 5' })).toContain(
+      'por tus pedidos #1 y #2.',
+    );
+    expect(renderPlantilla(cobro, { pedido: 7 })).toContain('por tu pedido #7.');
+    expect(renderPlantilla('por tu pedido #{pedido}', { pedido: 7 })).toBe('por tu pedido #7');
   });
 });

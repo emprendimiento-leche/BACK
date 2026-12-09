@@ -1,59 +1,58 @@
 import { usuarios } from '@leche/db';
 import { eq } from 'drizzle-orm';
 import { createMiddleware } from 'hono/factory';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { AppEnv } from '../env.ts';
 import { AppError } from '../lib/errors.ts';
+import { leerCookieSesion, sha256Hex } from '../lib/session.ts';
+import * as authRepo from '../modules/auth/repo.ts';
 
-const RUTAS_PUBLICAS = '/api/v1/public/';
+const PUBLICAS = '/api/v1/public/';
+const AUTH = '/api/v1/auth/';
+// Única ruta de /auth que sí exige sesión.
+const AUTH_CON_SESION = '/api/v1/auth/cambiar-password';
+const ME = '/api/v1/me';
 
-const jwksPorDominio = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+const noAutenticado = () => new AppError('UNAUTHORIZED', 'Inicia sesión', 401);
 
-function jwks(dominio: string) {
-  let set = jwksPorDominio.get(dominio);
-  if (!set) {
-    set = createRemoteJWKSet(new URL(`https://${dominio}/cdn-cgi/access/certs`));
-    jwksPorDominio.set(dominio, set);
-  }
-  return set;
-}
-
-async function emailDeAccess(token: string, dominio: string, aud: string): Promise<string> {
-  if (!dominio || !aud) throw new AppError('UNAUTHORIZED', 'Autenticación no configurada', 401);
-  try {
-    const { payload } = await jwtVerify(token, jwks(dominio), {
-      audience: aud,
-      issuer: `https://${dominio}`,
-    });
-    if (typeof payload.email !== 'string') throw new Error('sin email');
-    return payload.email;
-  } catch {
-    throw new AppError('UNAUTHORIZED', 'Credenciales inválidas', 401);
-  }
-}
-
-/** Identifica al usuario (Cloudflare Access) y lo carga desde la tabla `usuarios`. */
+/** Identifica al usuario por la cookie de sesión y lo carga desde `usuarios` en cada petición. */
 export const auth = createMiddleware<AppEnv>(async (c, next) => {
-  // Rutas públicas (seguimiento): sin credenciales, tampoco en desarrollo.
-  if (c.req.path.startsWith(RUTAS_PUBLICAS)) return next();
-  const token = c.req.header('Cf-Access-Jwt-Assertion');
-  let email: string | undefined;
+  const ruta = c.req.path;
+  // Sin sesión: seguimiento público y login/logout/dev-login; tampoco se mira X-Dev-User.
+  if (ruta.startsWith(PUBLICAS)) return next();
+  if (ruta.startsWith(AUTH) && ruta !== AUTH_CON_SESION) return next();
+
+  const db = c.get('db');
+  const token = leerCookieSesion(c);
   if (token) {
-    email = await emailDeAccess(token, c.env.ACCESS_TEAM_DOMAIN, c.env.ACCESS_AUD);
-  } else if (c.env.ENVIRONMENT === 'development') {
-    // Solo en local: permite probar roles con X-Dev-User.
-    email = c.req.header('X-Dev-User') || c.env.DEV_USER_EMAIL;
+    const s = await authRepo.sesionVigente(db, await sha256Hex(token), new Date().toISOString());
+    if (!s) throw noAutenticado();
+    const { sesionId, ...user } = s;
+    c.set('user', user);
+    c.set('sesionId', sesionId);
+  } else {
+    // Solo en local: permite probar roles con X-Dev-User (lo usan las pruebas).
+    const email = c.env.ENVIRONMENT === 'development' ? c.req.header('X-Dev-User') : undefined;
+    if (!email) throw noAutenticado();
+    const [u] = await db
+      .select()
+      .from(usuarios)
+      .where(eq(usuarios.email, email.trim().toLowerCase()))
+      .limit(1);
+    if (!u?.activo) throw noAutenticado();
+    c.set('user', {
+      id: u.id,
+      email: u.email,
+      nombre: u.nombre,
+      rol: u.rol,
+      debeCambiarPassword: u.debeCambiarPassword,
+    });
+    c.set('sesionId', null);
   }
-  if (!email) throw new AppError('UNAUTHORIZED', 'Se requiere autenticación', 401);
 
-  const [u] = await c
-    .get('db')
-    .select()
-    .from(usuarios)
-    .where(eq(usuarios.email, email.trim().toLowerCase()))
-    .limit(1);
-  if (!u?.activo) throw new AppError('FORBIDDEN', 'Usuario sin acceso', 403);
-
-  c.set('user', { id: u.id, email: u.email, nombre: u.nombre, rol: u.rol });
+  // Con contraseña temporal solo se puede consultar /me y cambiarla.
+  const libre = ruta === AUTH_CON_SESION || (ruta === ME && c.req.method === 'GET');
+  if (c.get('user').debeCambiarPassword && !libre) {
+    throw new AppError('PASSWORD_CHANGE_REQUIRED', 'Debes cambiar tu contraseña', 403);
+  }
   await next();
 });

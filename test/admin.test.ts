@@ -22,6 +22,7 @@ const auditoria = async (q = '') =>
   json<{ items: Audit[]; nextCursor: number | null }>(
     await llamar(`/auditoria${q}`, { headers: ADMIN }),
   );
+const PASS = 'temporal-12345';
 const crear = (body: unknown, headers: Record<string, string> = ADMIN) =>
   llamar('/usuarios', { method: 'POST', json: body, headers });
 const patch = (id: number, body: unknown, headers: Record<string, string> = ADMIN) =>
@@ -33,7 +34,12 @@ describe('usuarios', () => {
   it('lista, crea (email en minúsculas), edita y audita', async () => {
     expect((await json<Usuario[]>(await llamar('/usuarios', { headers: ADMIN }))).length).toBe(4);
 
-    const r = await crear({ email: '  Nuevo@Leche.LOCAL ', nombre: 'Nuevo', rol: 'ventas' });
+    const r = await crear({
+      email: '  Nuevo@Leche.LOCAL ',
+      nombre: 'Nuevo',
+      rol: 'ventas',
+      passwordTemporal: PASS,
+    });
     expect(r.status).toBe(201);
     const u = await json<Usuario>(r);
     expect(u).toMatchObject({ email: 'nuevo@leche.local', rol: 'ventas', activo: true });
@@ -54,21 +60,36 @@ describe('usuarios', () => {
   });
 
   it('email duplicado da 409 y no deja auditoría', async () => {
-    const r = await crear({ email: 'VENTAS@leche.local', nombre: 'Otro', rol: 'ventas' });
+    const r = await crear({
+      email: 'VENTAS@leche.local',
+      nombre: 'Otro',
+      rol: 'ventas',
+      passwordTemporal: PASS,
+    });
     expect(r.status).toBe(409);
     expect((await auditoria()).items).toEqual([]);
   });
 
   it('valida el cuerpo y el id', async () => {
-    expect((await crear({ email: 'no-es-correo', nombre: 'X', rol: 'ventas' })).status).toBe(400);
-    expect((await crear({ email: 'a@b.pe', nombre: 'X', rol: 'dueño' })).status).toBe(400);
+    expect(
+      (await crear({ email: 'no-es-correo', nombre: 'X', rol: 'ventas', passwordTemporal: PASS }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await crear({ email: 'a@b.pe', nombre: 'X', rol: 'dueño', passwordTemporal: PASS })).status,
+    ).toBe(400);
     expect((await patch(2, {})).status).toBe(400);
     expect((await patch(999, { nombre: 'X' })).status).toBe(404);
   });
 
   it('un admin no puede desactivarse ni quitarse el rol a sí mismo (422)', async () => {
     // Con otro admin activo, para aislar la regla de "sí mismo".
-    await crear({ email: 'otro@leche.local', nombre: 'Otro', rol: 'admin' });
+    await crear({
+      email: 'otro@leche.local',
+      nombre: 'Otro',
+      rol: 'admin',
+      passwordTemporal: PASS,
+    });
     for (const body of [{ activo: false }, { rol: 'ventas' }]) {
       const r = await patch(1, body);
       expect(r.status).toBe(422);
@@ -82,14 +103,25 @@ describe('usuarios', () => {
 
   it('puede quitarle el rol a otro admin si queda alguno activo', async () => {
     const otro = await json<Usuario>(
-      await crear({ email: 'otro@leche.local', nombre: 'Otro', rol: 'admin' }),
+      await crear({
+        email: 'otro@leche.local',
+        nombre: 'Otro',
+        rol: 'admin',
+        passwordTemporal: PASS,
+      }),
     );
     expect((await patch(otro.id, { rol: 'ventas' })).status).toBe(200);
   });
 
   it('no deja el sistema sin admins activos (422 ULTIMO_ADMIN), validado en la sentencia', async () => {
     // Un actor que no es el admin (p. ej. una carrera): el UPDATE condicionado no se aplica.
-    const actor = { id: 99, email: 'x', nombre: 'X', rol: 'admin' as const };
+    const actor = {
+      id: 99,
+      email: 'x',
+      nombre: 'X',
+      rol: 'admin' as const,
+      debeCambiarPassword: false,
+    };
     const db = createDb(env.DB);
     for (const cambio of [{ activo: false }, { rol: 'ventas' as const }]) {
       await expect(usuarios.actualizar(db, 1, cambio, actor)).rejects.toMatchObject({
@@ -105,7 +137,10 @@ describe('usuarios', () => {
   it('ventas y bodega reciben 403', async () => {
     for (const h of [VENTAS, BODEGA]) {
       expect((await llamar('/usuarios', { headers: h })).status).toBe(403);
-      expect((await crear({ email: 'a@b.pe', nombre: 'X', rol: 'ventas' }, h)).status).toBe(403);
+      expect(
+        (await crear({ email: 'a@b.pe', nombre: 'X', rol: 'ventas', passwordTemporal: PASS }, h))
+          .status,
+      ).toBe(403);
       expect((await patch(2, { nombre: 'X' }, h)).status).toBe(403);
       expect((await llamar('/auditoria', { headers: h })).status).toBe(403);
     }
@@ -188,10 +223,80 @@ describe('configuración', () => {
   });
 });
 
+describe('contraseñas de usuarios', () => {
+  const restablecer = (id: number, body: unknown, headers: Record<string, string> = ADMIN) =>
+    llamar(`/usuarios/${id}/restablecer-password`, { method: 'POST', json: body, headers });
+  const login = (email: string, password: string) =>
+    llamar('/auth/login', { method: 'POST', json: { email, password }, anonimo: true });
+
+  it('crear exige passwordTemporal (min 10) y el usuario queda obligado a cambiarla', async () => {
+    const base = { email: 'nuevo@leche.local', nombre: 'Nuevo', rol: 'ventas' };
+    expect((await crear(base)).status).toBe(400);
+    expect((await crear({ ...base, passwordTemporal: 'corta' })).status).toBe(400);
+    const r = await crear({ ...base, passwordTemporal: PASS });
+    expect(r.status).toBe(201);
+    const cuerpo = await json<Record<string, unknown>>(r);
+    expect(cuerpo.debeCambiarPassword).toBe(true);
+    expect(cuerpo).not.toHaveProperty('passwordHash');
+    expect(JSON.stringify(await json(await llamar('/usuarios', { headers: ADMIN })))).not.toContain(
+      'pbkdf2',
+    );
+
+    const l = await login('nuevo@leche.local', PASS);
+    expect(l.status).toBe(200);
+    expect(await json(l)).toMatchObject({ user: { debeCambiarPassword: true } });
+
+    const a = await auditoria('?entidad=usuario');
+    expect(JSON.stringify(a)).not.toMatch(/pbkdf2|temporal-12345/);
+  });
+
+  it('restablecer: hash nuevo, bandera, limpia bloqueo y borra sus sesiones', async () => {
+    const entrada = await login('ventas@leche.local', 'leche12345');
+    expect(entrada.status).toBe(200);
+    await env.DB.prepare(
+      "UPDATE usuarios SET intentos_fallidos = 2, bloqueado_hasta = '2999-01-01T00:00:00.000Z' WHERE id = 2",
+    ).run();
+
+    const r = await restablecer(2, { passwordTemporal: 'otra-temporal-1' });
+    expect(r.status).toBe(200);
+    expect(await json<Usuario>(r)).toMatchObject({ id: 2, debeCambiarPassword: true });
+    const fila = await env.DB.prepare(
+      'SELECT intentos_fallidos AS n, bloqueado_hasta AS b, debe_cambiar_password AS d FROM usuarios WHERE id = 2',
+    ).first();
+    expect(fila).toEqual({ n: 0, b: null, d: 1 });
+    expect(
+      (
+        await env.DB.prepare('SELECT COUNT(*) AS n FROM sesiones WHERE usuario_id = 2').first<{
+          n: number;
+        }>()
+      )?.n,
+    ).toBe(0);
+    expect((await login('ventas@leche.local', 'leche12345')).status).toBe(401);
+    expect((await login('ventas@leche.local', 'otra-temporal-1')).status).toBe(200);
+
+    const { items } = await auditoria('?entidad=usuario');
+    expect(items[0]).toMatchObject({ accion: 'actualizar', entidadId: '2' });
+    expect(JSON.stringify(items)).not.toMatch(/pbkdf2|otra-temporal-1/);
+  });
+
+  it('restablecer valida el cuerpo, el id y el rol', async () => {
+    expect((await restablecer(2, { passwordTemporal: 'corta' })).status).toBe(400);
+    expect((await restablecer(999, { passwordTemporal: PASS })).status).toBe(404);
+    for (const h of [VENTAS, BODEGA]) {
+      expect((await restablecer(2, { passwordTemporal: PASS }, h)).status).toBe(403);
+    }
+  });
+});
+
 describe('auditoría', () => {
   it('pagina con cursor, de la más reciente a la más antigua', async () => {
     for (const n of [1, 2, 3]) {
-      await crear({ email: `u${n}@leche.local`, nombre: `U${n}`, rol: 'ventas' });
+      await crear({
+        email: `u${n}@leche.local`,
+        nombre: `U${n}`,
+        rol: 'ventas',
+        passwordTemporal: PASS,
+      });
     }
     const p1 = await auditoria('?limit=2');
     expect(p1.items).toHaveLength(2);

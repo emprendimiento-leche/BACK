@@ -47,6 +47,8 @@ async function leerCache(db: Db, q: ConsultaDocumentoQuery, ahora: Date) {
     .where(and(eq(consultasDocumento.tipo, q.tipo), eq(consultasDocumento.numero, q.numero)))
     .limit(1);
   if (!f) return null;
+  // Los datos de prueba nunca se sirven como caché: perderían la advertencia de "demo".
+  if (f.fuente === 'demo') return null;
   if (
     q.tipo === 'RUC' &&
     ahora.getTime() - Date.parse(f.consultadoAt) >= VIGENCIA_RUC_DIAS * DIA_MS
@@ -89,12 +91,15 @@ export async function consultar(
     fuente,
     consultadoAt: ahora.toISOString(),
   };
-  await db
-    .insert(consultasDocumento)
-    .values({ tipo: q.tipo, numero: q.numero, ...fila })
-    .onConflictDoUpdate({
-      target: [consultasDocumento.tipo, consultasDocumento.numero],
-      set: fila,
-    });
+  // Los resultados demo no se guardan: se devuelven siempre con `fuente: 'demo'`.
+  if (fuente !== 'demo') {
+    await db
+      .insert(consultasDocumento)
+      .values({ tipo: q.tipo, numero: q.numero, ...fila })
+      .onConflictDoUpdate({
+        target: [consultasDocumento.tipo, consultasDocumento.numero],
+        set: fila,
+      });
+  }
   return { ...base, datos: aDatos({ tipo: q.tipo, numero: q.numero, ...fila }), fuente };
 }

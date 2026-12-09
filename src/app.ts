@@ -3,7 +3,9 @@ import type { AppEnv } from './env.ts';
 import { dbMiddleware } from './lib/db.ts';
 import { AppError, onError } from './lib/errors.ts';
 import { auth } from './middleware/auth.ts';
+import { csrf } from './middleware/csrf.ts';
 import { auditoriaRoutes } from './modules/auditoria/routes.ts';
+import { authRoutes } from './modules/auth/routes.ts';
 import { categoriasRoutes } from './modules/categorias/routes.ts';
 import { clientesRoutes } from './modules/clientes/routes.ts';
 import { comprasRoutes } from './modules/compras/routes.ts';
@@ -26,8 +28,10 @@ const routes = new Hono<AppEnv>()
   .notFound(() => {
     throw new AppError('NOT_FOUND', 'Ruta no encontrada', 404);
   })
+  .use(csrf)
   .use(dbMiddleware)
   .use(auth)
+  .route('/auth', authRoutes)
   .route('/me', meRoutes)
   .route('/configuracion', configuracionRoutes)
   .route('/categorias', categoriasRoutes)

@@ -31,7 +31,7 @@ export function listar(
   },
 ) {
   const where: (SQL | undefined)[] = [
-    buscar(f.q, [clientes.nombre, clientes.telefono, clientes.documento]),
+    buscar(f.q, [clientes.nombre], [clientes.telefono, clientes.documento]),
   ];
   if (f.activo !== undefined) where.push(eq(clientes.activo, f.activo));
   if (f.cursor) where.push(gt(clientes.id, f.cursor));

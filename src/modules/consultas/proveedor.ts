@@ -26,6 +26,11 @@ export function aTitulo(nombre: string): string {
     .join(' ');
 }
 
+/** "Nombres ApellidoPaterno ApellidoMaterno" en Title Case, sin partes vacías. */
+export function nombreReniec(nombres: string, paterno: string, materno?: string | null): string {
+  return aTitulo([nombres, paterno, materno].filter(Boolean).join(' '));
+}
+
 const str = z.string().trim().min(1);
 const opc = z.string().trim().nullish();
 
@@ -49,12 +54,17 @@ const respuestaDni = z.union([
       first_last_name: str,
       second_last_name: z.string().trim().nullish(),
     })
-    .transform((v) =>
-      [v.first_name, v.first_last_name, v.second_last_name].filter(Boolean).join(' '),
-    ),
+    .transform((v) => nombreReniec(v.first_name, v.first_last_name, v.second_last_name)),
+  z
+    .object({
+      nombres: str,
+      apellido_paterno: str,
+      apellido_materno: z.string().trim().nullish(),
+    })
+    .transform((v) => nombreReniec(v.nombres, v.apellido_paterno, v.apellido_materno)),
   z
     .object({ nombres: str, apellidoPaterno: str, apellidoMaterno: z.string().trim().nullish() })
-    .transform((v) => [v.nombres, v.apellidoPaterno, v.apellidoMaterno].filter(Boolean).join(' ')),
+    .transform((v) => nombreReniec(v.nombres, v.apellidoPaterno, v.apellidoMaterno)),
 ]);
 
 const BASE = 'https://api.decolecta.com/v1';
@@ -165,7 +175,7 @@ export function proveedorDemo(): ProveedorDocumentos {
     async consultar(tipo, numero) {
       const d = (i: number) => Number(numero.at(i) ?? 0);
       if (tipo === 'DNI') {
-        const nombre = `${NOMBRES[d(-1)]} ${APELLIDOS[d(-2)]}`;
+        const nombre = aTitulo(`${NOMBRES[d(-1)]} ${APELLIDOS[d(-2)]}`);
         return { nombre, fuente: 'demo' };
       }
       const distrito = DISTRITOS[d(-2)] ?? 'Cajamarca';

@@ -1,5 +1,6 @@
 // Administración: usuarios, configuración y auditoría (compartido con FRONT).
 import { z } from 'zod';
+import { passwordNueva } from './auth.ts';
 import { ROLES } from './constantes.ts';
 import { CLAVES_PLANTILLA, type ClavePlantilla } from './whatsapp.ts';
 
@@ -8,7 +9,13 @@ export const ENTIDADES_AUDITORIA = ['usuario', 'configuracion'] as const;
 const email = z.string().trim().toLowerCase().pipe(z.email('Correo inválido').max(200));
 const nombre = z.string().trim().min(1, 'Requerido').max(100);
 
-export const usuarioCreate = z.object({ email, nombre, rol: z.enum(ROLES) });
+export const usuarioCreate = z.object({
+  email,
+  nombre,
+  rol: z.enum(ROLES),
+  passwordTemporal: passwordNueva,
+});
+export const restablecerPasswordSchema = z.object({ passwordTemporal: passwordNueva });
 export const usuarioUpdate = z
   .object({ nombre, rol: z.enum(ROLES), activo: z.boolean() })
   .partial()
@@ -42,6 +49,7 @@ export const auditoriaQuery = z.object({
 });
 
 export type UsuarioCreate = z.output<typeof usuarioCreate>;
+export type RestablecerPassword = z.output<typeof restablecerPasswordSchema>;
 export type UsuarioUpdate = z.output<typeof usuarioUpdate>;
 export type ConfiguracionUpdate = z.output<typeof configuracionUpdate>;
 export type AuditoriaQuery = z.output<typeof auditoriaQuery>;

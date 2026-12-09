@@ -4,11 +4,31 @@ API del sistema (Cloudflare Worker `leche-api`, Hono + Drizzle + D1). No tiene r
 
 ## Uso
 
-- `cp .dev.vars.example .dev.vars` (solo local). Con `ENVIRONMENT=development` se usa `DEV_USER_EMAIL`, o la cabecera `X-Dev-User` para probar otros roles.
+- `cp .dev.vars.example .dev.vars` (solo local). Con `ENVIRONMENT=development` hay login normal (contraseña de los usuarios del seed: `leche12345`), `POST /auth/dev-login` (selector "Ver como") y la cabecera `X-Dev-User` para probar roles (la usan las pruebas).
 - Base local compartida: en `../DB` ejecutar `npm run reset:local`; luego `npm run dev` (puerto 8787).
 - `npm test` (Vitest + pool-workers; aplica las migraciones de `../DB/migrations`).
 - `npm run build:types` emite `types/app-type.d.ts` (`AppType`) para FRONT.
-- Producción: definir `ACCESS_TEAM_DOMAIN` y `ACCESS_AUD` (Cloudflare Access) y `npm run deploy`.
+- Producción: `ENVIRONMENT=production` (por defecto en `wrangler.jsonc`), crear el primer admin con `npm run crear-admin` en `../DB` y `npm run deploy`.
+
+## Autenticación (login propio, PLAN 2.1)
+
+Sin Cloudflare Access. La cookie `leche_sesion` (`HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` salvo en desarrollo, 30 días) guarda un token de 32 bytes; en `sesiones` solo queda su SHA-256. En cada petición se busca la sesión vigente y el usuario activo (rol y `debeCambiarPassword` salen de la BD). Sin sesión: 401 `UNAUTHORIZED` "Inicia sesión".
+
+| Ruta                                      | Sesión | Cuerpo                                                 | Respuesta                                                            |
+| ----------------------------------------- | ------ | ------------------------------------------------------ | -------------------------------------------------------------------- |
+| `POST /auth/login`                        | no     | `loginSchema` `{ email, password }`                    | `{ user: { id, email, nombre, rol, debeCambiarPassword } }` + cookie |
+| `POST /auth/logout`                       | no     |                                                        | 204, borra la sesión y la cookie                                     |
+| `POST /auth/dev-login`                    | no     | `devLoginSchema` `{ email }`                           | igual que login; 404 si `ENVIRONMENT` no es `development`            |
+| `POST /auth/cambiar-password`             | sí     | `cambiarPasswordSchema` `{ actual, nueva }` (10 a 128) | `{ user }`; borra las demás sesiones                                 |
+| `POST /usuarios/:id/restablecer-password` | admin  | `restablecerPasswordSchema` `{ passwordTemporal }`     | usuario; borra sus sesiones                                          |
+| `GET /me`                                 | sí     |                                                        | `{ id, email, nombre, rol, debeCambiarPassword }`                    |
+
+- Contraseñas: PBKDF2-SHA256, 10 000 iteraciones (`src/lib/password.ts`; el número va en el hash y se re-hashea al ingresar si sube). Un solo PBKDF2 por petición.
+- Errores: `INVALID_CREDENTIALS` (401, siempre "Correo o contraseña incorrectos"), `ACCOUNT_LOCKED` (429; 5 fallos bloquean 15 min), `PASSWORD_CHANGE_REQUIRED` (403; con contraseña temporal solo se permite `GET /me` y `/auth/*`), `UNAUTHORIZED` (401).
+- CSRF: en métodos que modifican, si llega `Origin` debe tener el mismo host que la petición (`FORBIDDEN` 403).
+- `X-Dev-User` solo se respeta con `ENVIRONMENT=development` y sin cookie.
+- El primer admin de producción se crea con `npm run crear-admin` en `../DB` (genera el SQL con el hash).
+- Crear usuario exige `passwordTemporal`; el usuario queda con `debeCambiarPassword`. Desactivarlo o restablecer su contraseña borra sus sesiones. La auditoría nunca guarda contraseñas ni hashes.
 
 ## Estructura
 
@@ -105,19 +125,18 @@ Con `ENVIRONMENT=development` y `DOCUMENTO_API_MODO=demo` (y sin token) se usan 
 
 ### Administración (solo admin, salvo `GET /configuracion`)
 
-| Endpoint                          | Roles | Descripción                                                                        |
-| --------------------------------- | ----- | ---------------------------------------------------------------------------------- |
-| `GET /usuarios`                   | admin | Lista de usuarios                                                                  |
-| `POST /usuarios`                  | admin | `{ email, nombre, rol }`; el correo se guarda en minúsculas; duplicado: 409        |
-| `PATCH /usuarios/:id`             | admin | `{ nombre?, rol?, activo? }`                                                       |
-| `GET /configuracion`              | todos | Mapa `clave → valor`                                                               |
-| `PUT /configuracion`              | admin | Solo claves permitidas (otras: 400); `nombre_negocio` obligatorio; upsert en batch |
-| `GET /auditoria?entidad=&cursor=` | admin | Más reciente primero, con `usuarioNombre`; `entidad` = `usuario` o `configuracion` |
+| Endpoint                          | Roles | Descripción                                                                                   |
+| --------------------------------- | ----- | --------------------------------------------------------------------------------------------- |
+| `GET /usuarios`                   | admin | Lista de usuarios                                                                             |
+| `POST /usuarios`                  | admin | `{ email, nombre, rol, passwordTemporal }`; el correo se guarda en minúsculas; duplicado: 409 |
+| `PATCH /usuarios/:id`             | admin | `{ nombre?, rol?, activo? }`                                                                  |
+| `GET /configuracion`              | todos | Mapa `clave → valor`                                                                          |
+| `PUT /configuracion`              | admin | Solo claves permitidas (otras: 400); `nombre_negocio` obligatorio; upsert en batch            |
+| `GET /auditoria?entidad=&cursor=` | admin | Más reciente primero, con `usuarioNombre`; `entidad` = `usuario` o `configuracion`            |
 
 - Reglas de usuarios (422): `NO_PERMITIDO_SOBRE_SI_MISMO` (un admin no se desactiva ni se quita el rol) y `ULTIMO_ADMIN` (siempre queda al menos un admin activo; la condición va dentro del `UPDATE` del batch, así una carrera no deja el sistema sin admins).
 - Claves de configuración: `nombre_negocio`, `telefono_negocio` (9 dígitos), `direccion_negocio`, `dias_por_vencer` (1 a 30), `wa_confirmado`, `wa_preparado`, `wa_enviado`, `wa_listo_retiro`, `wa_entregado`, `wa_retirado`, `wa_cobro` (hasta 500 caracteres). `dias_por_vencer` reemplaza a `DIAS_POR_VENCER` en inventario y reportes cuando `dias` no viene en la consulta.
 - Cada alta o cambio de usuario y cada cambio real de configuración escribe una fila en `auditoria` dentro del mismo batch; `datos` guarda `{ antes, despues }` solo de lo que cambió.
-- En producción, el usuario además debe estar autorizado en la política de Cloudflare Access: la tabla `usuarios` define el rol, pero Access decide quién llega a la aplicación.
 
 ### Plantillas de WhatsApp (`src/contract/whatsapp.ts`, funciones puras)
 

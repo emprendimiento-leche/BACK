@@ -15,6 +15,7 @@ export type ClavePlantilla = (typeof CLAVES_PLANTILLA)[number];
 export const PLACEHOLDERS = [
   'cliente',
   'pedido',
+  'pedidos',
   'negocio',
   'total',
   'saldo',
@@ -24,6 +25,18 @@ export const PLACEHOLDERS = [
 ] as const;
 export type Placeholder = (typeof PLACEHOLDERS)[number];
 export type ValoresPlantilla = Partial<Record<Placeholder, string | number | null | undefined>>;
+
+/**
+ * Frase con los pedidos de un cobro: "tu pedido #1025", "tus pedidos #1025 y #2",
+ * "tus pedidos #1, #2 y #3". Es el valor de `{pedidos}`.
+ */
+export function listaPedidos(ids: readonly (number | string)[]): string {
+  const marcas = ids.map((id) => `#${id}`);
+  const ultimo = marcas.at(-1);
+  if (ultimo === undefined) return '';
+  if (marcas.length === 1) return `tu pedido ${ultimo}`;
+  return `tus pedidos ${marcas.slice(0, -1).join(', ')} y ${ultimo}`;
+}
 
 export const PLANTILLAS_WHATSAPP_DEFAULT: Record<ClavePlantilla, string> = {
   wa_confirmado:
@@ -39,7 +52,7 @@ export const PLANTILLAS_WHATSAPP_DEFAULT: Record<ClavePlantilla, string> = {
   wa_retirado:
     'Hola {cliente}, gracias por recoger tu pedido #{pedido}. ¡Que lo disfrutes! — {negocio}',
   wa_cobro:
-    'Hola {cliente}, te recordamos con cariño que tienes un saldo pendiente de {saldo} por tu pedido #{pedido}. ¡Gracias por tu apoyo! — {negocio}',
+    'Hola {cliente}, te recordamos con cariño que tienes un saldo pendiente de {saldo} por {pedidos}. ¡Gracias por tu apoyo! — {negocio}',
 };
 
 const PLANTILLA_POR_ESTADO: Partial<Record<EstadoPedido, ClavePlantilla>> = {
@@ -66,7 +79,12 @@ export function renderPlantilla(texto: string, valores: ValoresPlantilla): strin
   return texto
     .replace(/\{(\w+)\}/g, (completo, clave: string) => {
       if (!(PLACEHOLDERS as readonly string[]).includes(clave)) return completo;
-      const v = valores[clave as Placeholder];
+      // Plantillas guardadas con `{pedido}` siguen funcionando; `{pedidos}` sin valor se
+      // deriva del número de pedido.
+      const v =
+        clave === 'pedidos' && valores.pedidos == null && valores.pedido != null
+          ? `tu pedido #${valores.pedido}`
+          : valores[clave as Placeholder];
       if (v === null || v === undefined) return '';
       return clave === 'cliente' ? primerNombre(String(v)) : String(v);
     })

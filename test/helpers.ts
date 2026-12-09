@@ -3,6 +3,10 @@ import { app } from '../src/app.ts';
 import { hoyLima, sumarDias } from '../src/contract/index.ts';
 
 const BASE = 'http://local/api/v1';
+/** Hash PBKDF2 de `leche12345` (vector de referencia de DB/scripts/hash-password.mjs). */
+export const HASH_LECHE12345 =
+  'pbkdf2-sha256$10000$MDEyMzQ1Njc4OWFiY2RlZg==$zPe7Wxyg/lp/fF6A7inMqeyxX/X70KyNLjSqGPqsV3k=';
+export const PASSWORD_SEED = 'leche12345';
 type Entorno = Record<string, string>;
 
 /** Vacía las tablas y carga datos mínimos (se llama en beforeEach). */
@@ -27,14 +31,17 @@ export async function sembrar() {
       'categorias',
       'proveedores',
       'configuracion',
+      'sesiones',
       'usuarios',
     ].map((t) => db.prepare(`DELETE FROM ${t}`)),
     db.prepare(
-      "DELETE FROM sqlite_sequence WHERE name IN ('pagos','pedido_item_lotes','pedido_items','pedido_eventos','pedidos','cliente_direcciones','clientes','movimientos_inventario','lotes','compra_items','compras','producto_precios','productos','categorias','proveedores','usuarios','auditoria')",
+      "DELETE FROM sqlite_sequence WHERE name IN ('pagos','pedido_item_lotes','pedido_items','pedido_eventos','pedidos','cliente_direcciones','clientes','movimientos_inventario','lotes','compra_items','compras','producto_precios','productos','categorias','proveedores','usuarios','auditoria','sesiones')",
     ),
-    db.prepare(
-      "INSERT INTO usuarios (email, nombre, rol, activo) VALUES ('admin@leche.local','Admin','admin',1),('ventas@leche.local','Ventas','ventas',1),('bodega@leche.local','Bodega','bodega',0),('almacen@leche.local','Almacén','bodega',1)",
-    ),
+    db
+      .prepare(
+        "INSERT INTO usuarios (email, nombre, rol, activo, password_hash) VALUES ('admin@leche.local','Admin','admin',1,?1),('ventas@leche.local','Ventas','ventas',1,?1),('bodega@leche.local','Bodega','bodega',0,?1),('almacen@leche.local','Almacén','bodega',1,?1)",
+      )
+      .bind(HASH_LECHE12345),
     db.prepare("INSERT INTO configuracion (clave, valor) VALUES ('moneda','PEN')"),
     db.prepare("INSERT INTO categorias (nombre) VALUES ('Quesos'),('Yogures')"),
     db.prepare(
@@ -45,17 +52,25 @@ export async function sembrar() {
 
 export function llamar(
   path: string,
-  init: { method?: string; json?: unknown; headers?: Record<string, string>; vars?: Entorno } = {},
+  init: {
+    method?: string;
+    json?: unknown;
+    headers?: Record<string, string>;
+    vars?: Entorno;
+    /** Sin identidad alguna: no agrega el X-Dev-User de admin por defecto. */
+    anonimo?: boolean;
+  } = {},
 ) {
   const headers = new Headers(init.headers);
   const body = init.json === undefined ? undefined : JSON.stringify(init.json);
   if (body) headers.set('content-type', 'application/json');
+  // Por defecto actúa como admin; con cookie de sesión o `anonimo` no se agrega.
+  if (!init.anonimo && !headers.has('X-Dev-User') && !headers.has('Cookie')) {
+    headers.set('X-Dev-User', 'admin@leche.local');
+  }
   const bindings = {
     DB: env.DB,
     ENVIRONMENT: 'development',
-    ACCESS_TEAM_DOMAIN: '',
-    ACCESS_AUD: '',
-    DEV_USER_EMAIL: 'admin@leche.local',
     ...init.vars,
   };
   return app.request(`${BASE}${path}`, { method: init.method ?? 'GET', headers, body }, bindings);

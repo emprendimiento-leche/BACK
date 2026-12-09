@@ -40,9 +40,9 @@ beforeEach(async () => {
   await sembrarPedido();
 });
 
-// Sin cabeceras de usuario y sin DEV_USER_EMAIL: no hay identidad alguna.
+// Sin cabeceras de usuario ni cookie: no hay identidad alguna.
 const publico = (token: string, vars: Record<string, string> = {}) =>
-  llamar(`/public/seguimiento/${token}`, { vars: { DEV_USER_EMAIL: '', ...vars } });
+  llamar(`/public/seguimiento/${token}`, { anonimo: true, vars });
 
 describe('seguimiento público', () => {
   it('funciona sin credenciales, también en producción', async () => {
@@ -91,14 +91,14 @@ describe('seguimiento público', () => {
   });
 
   it('el resto de las rutas sigue protegido', async () => {
-    const vars = { DEV_USER_EMAIL: '', ENVIRONMENT: 'production' };
+    const vars = { ENVIRONMENT: 'production' };
     for (const ruta of ['/me', '/pedidos/1', '/pedidos/tablero', '/usuarios', '/configuracion']) {
-      expect((await llamar(ruta, { vars })).status).toBe(401);
+      expect((await llamar(ruta, { vars, anonimo: true })).status).toBe(401);
     }
     // En desarrollo sin identidad tampoco entra.
-    expect((await llamar('/pedidos/1', { vars: { DEV_USER_EMAIL: '' } })).status).toBe(401);
+    expect((await llamar('/pedidos/1', { anonimo: true })).status).toBe(401);
     // Una ruta pública inexistente sigue siendo 404, no abre nada más.
-    expect((await llamar('/public/otra', { vars: { DEV_USER_EMAIL: '' } })).status).toBe(404);
+    expect((await llamar('/public/otra', { anonimo: true })).status).toBe(404);
   });
 
   it('GET /pedidos/:id y el tablero exponen el enlace y el token a usuarios autenticados', async () => {

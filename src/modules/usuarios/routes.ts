@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { usuarioCreate, usuarioUpdate } from '../../contract/index.ts';
+import { restablecerPasswordSchema, usuarioCreate, usuarioUpdate } from '../../contract/index.ts';
 import type { AppEnv } from '../../env.ts';
 import { zValidator } from '../../lib/validator.ts';
 import { requireRole } from '../../middleware/role.ts';
@@ -22,6 +22,21 @@ export const usuariosRoutes = new Hono<AppEnv>()
     async (c) =>
       c.json(
         await service.actualizar(
+          c.get('db'),
+          c.req.valid('param').id,
+          c.req.valid('json'),
+          c.get('user'),
+        ),
+      ),
+  )
+  .post(
+    '/:id/restablecer-password',
+    admin,
+    zValidator('param', idParam),
+    zValidator('json', restablecerPasswordSchema),
+    async (c) =>
+      c.json(
+        await service.restablecerPassword(
           c.get('db'),
           c.req.valid('param').id,
           c.req.valid('json'),
