@@ -16,6 +16,7 @@ import {
 import type { AuthUser, Db } from '../../env.ts';
 import { AppError, conflictFromDb, notFound } from '../../lib/errors.ts';
 import { paginar } from '../../lib/page.ts';
+import * as configuracion from '../configuracion/service.ts';
 import * as repo from './repo.ts';
 
 export async function stock(db: Db, q: StockQuery) {
@@ -52,7 +53,7 @@ function conEstado(l: FilaLote, hoy: string, limite: string) {
 
 export async function listarLotes(db: Db, q: LoteListQuery) {
   const hoy = hoyLima();
-  const limite = sumarDias(hoy, q.dias);
+  const limite = sumarDias(hoy, q.dias ?? (await configuracion.diasPorVencer(db)));
   const filas = await repo.listarLotes(db, q, hoy, limite);
   return filas.map((l) => conEstado(l, hoy, limite));
 }

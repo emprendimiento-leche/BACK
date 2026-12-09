@@ -59,6 +59,7 @@ type FilaTarjeta = {
   clienteId: number | null;
   clienteNombre: string | null;
   clienteTelefono: string | null;
+  token: string;
   total: number;
   fechaCompromiso: string | null;
   createdAt: string;
@@ -67,7 +68,7 @@ type FilaTarjeta = {
 
 const COLUMNAS_TARJETA = sql`p.id, p.tipo_entrega AS tipo, p.estado, p.estado_pago AS estadoPago,
   p.total_pagado AS totalPagado, p.cliente_id AS clienteId, c.nombre AS clienteNombre, c.telefono AS clienteTelefono,
-  p.total, p.fecha_compromiso AS fechaCompromiso, p.created_at AS createdAt,
+  p.token_seguimiento AS token, p.total, p.fecha_compromiso AS fechaCompromiso, p.created_at AS createdAt,
   (SELECT json_group_array(json_object('n', n, 'u', u, 'c', c))
      FROM (SELECT nombre_producto AS n, unidad AS u, cantidad AS c
            FROM pedido_items WHERE pedido_id = p.id ORDER BY id)) AS items

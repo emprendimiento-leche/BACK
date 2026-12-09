@@ -73,3 +73,62 @@ Montos en céntimos (PEN). `total_pagado` = Σ pagos − Σ devoluciones no anul
 - `GET /clientes` y `GET /clientes/:id` incluyen `saldo`.
 - Cancelar con pagos: 409 `PEDIDO_CON_PAGOS`. Editar un pendiente bajo lo pagado: 409 `TOTAL_MENOR_QUE_PAGADO`.
 - Cada elemento de `details` en `STOCK_INSUFICIENTE` incluye `unidad`.
+
+## Fase 5: reportes y consulta de DNI/RUC
+
+### Reportes (`/reportes/*`, calculados en vivo)
+
+Todos reciben `?desde=YYYY-MM-DD&hasta=YYYY-MM-DD` (días de Lima, ambos inclusive, máximo 366 días; si no, 400). Una venta es un pedido `entregado` o `retirado`, fechado por `finalizado_at` en Lima. Costo y margen (costo = Σ `round(cantidad × costo_unitario / 1000)` de `pedido_item_lotes`) solo los recibe admin.
+
+| Endpoint                        | Roles         | Contenido                                                                                                           |
+| ------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `GET /reportes/resumen`         | admin, ventas | Período y período anterior (ventas, pedidos, ticket, cobrado neto, margen), unidades, por cobrar, abiertos, alertas |
+| `GET /reportes/ventas?agrupar=` | admin, ventas | Serie `dia`/`semana` (lunes)/`mes` con ceros, descuentos, envíos y desglose por tipo de entrega                     |
+| `GET /reportes/productos`       | admin, ventas | Cantidad, ingreso y % del total por producto                                                                        |
+| `GET /reportes/cobros?agrupar=` | admin, ventas | Caja: pagos menos devoluciones no anulados, por método y período                                                    |
+| `GET /reportes/pedidos`         | admin, ventas | Pedidos creados por estado y tipo, cancelados y tiempos promedio en horas                                           |
+| `GET /reportes/inventario`      | admin, bodega | Mermas, ajustes netos, compras por proveedor y stock valorizado                                                     |
+
+### Consulta de DNI/RUC (`GET /consultas/documento?tipo=DNI|RUC&numero=...`, admin y ventas)
+
+Orden: valida el formato (RUC con dígito verificador módulo 11) → busca cliente/proveedor existente (`existente`) → caché `consultas_documento` (DNI siempre vigente; RUC 30 días) → proveedor externo, cuyo resultado se guarda en la caché. Sin proveedor configurado devuelve `datos: null` y `externoDisponible: false`.
+
+Token gratis de Decolecta:
+
+1. Crear una cuenta en <https://decolecta.com> y copiar el token del panel.
+2. Producción: `npx wrangler secret put DOCUMENTO_API_TOKEN`.
+3. Local: `DOCUMENTO_API_TOKEN=...` en `.dev.vars` (nunca se versiona).
+
+Con `ENVIRONMENT=development` y `DOCUMENTO_API_MODO=demo` (y sin token) se usan datos ficticios deterministas (fuente `demo`); en producción ese modo se ignora. El token vive solo en este Worker: no se envía al frontend ni se registra en logs.
+
+## Fase 6: administración, seguimiento público y WhatsApp
+
+### Administración (solo admin, salvo `GET /configuracion`)
+
+| Endpoint                          | Roles | Descripción                                                                        |
+| --------------------------------- | ----- | ---------------------------------------------------------------------------------- |
+| `GET /usuarios`                   | admin | Lista de usuarios                                                                  |
+| `POST /usuarios`                  | admin | `{ email, nombre, rol }`; el correo se guarda en minúsculas; duplicado: 409        |
+| `PATCH /usuarios/:id`             | admin | `{ nombre?, rol?, activo? }`                                                       |
+| `GET /configuracion`              | todos | Mapa `clave → valor`                                                               |
+| `PUT /configuracion`              | admin | Solo claves permitidas (otras: 400); `nombre_negocio` obligatorio; upsert en batch |
+| `GET /auditoria?entidad=&cursor=` | admin | Más reciente primero, con `usuarioNombre`; `entidad` = `usuario` o `configuracion` |
+
+- Reglas de usuarios (422): `NO_PERMITIDO_SOBRE_SI_MISMO` (un admin no se desactiva ni se quita el rol) y `ULTIMO_ADMIN` (siempre queda al menos un admin activo; la condición va dentro del `UPDATE` del batch, así una carrera no deja el sistema sin admins).
+- Claves de configuración: `nombre_negocio`, `telefono_negocio` (9 dígitos), `direccion_negocio`, `dias_por_vencer` (1 a 30), `wa_confirmado`, `wa_preparado`, `wa_enviado`, `wa_listo_retiro`, `wa_entregado`, `wa_retirado`, `wa_cobro` (hasta 500 caracteres). `dias_por_vencer` reemplaza a `DIAS_POR_VENCER` en inventario y reportes cuando `dias` no viene en la consulta.
+- Cada alta o cambio de usuario y cada cambio real de configuración escribe una fila en `auditoria` dentro del mismo batch; `datos` guarda `{ antes, despues }` solo de lo que cambió.
+- En producción, el usuario además debe estar autorizado en la política de Cloudflare Access: la tabla `usuarios` define el rol, pero Access decide quién llega a la aplicación.
+
+### Plantillas de WhatsApp (`src/contract/whatsapp.ts`, funciones puras)
+
+`PLANTILLAS_WHATSAPP_DEFAULT`, `plantillaPara(estado)` (pendiente y cancelado: `null`), `renderPlantilla(texto, valores)` (`{cliente}` usa solo el primer nombre; los placeholders sin valor quedan vacíos), `telefonoWhatsApp(telefono)` (celular peruano → `51XXXXXXXXX` o `null`) y `urlWhatsApp(telefono, texto)`.
+
+### Seguimiento público
+
+`GET /api/v1/public/seguimiento/:token`: sin autenticación (el middleware excluye `/api/v1/public/*`, también en desarrollo) y con `Cache-Control: no-store`. Token inválido o inexistente: el mismo 404. Devuelve `{ pedido, tipo, estado, estadoLabel, fechaCompromiso, total, saldo, resumen, eventos: [{ estado, fecha }], negocio: { nombre, telefono } }`; nunca datos del cliente, notas, costos ni pagos.
+
+`GET /pedidos/:id` agrega `enlaceSeguimiento` (`/seguimiento/<token>`) y las tarjetas del tablero y de la lista traen `token`.
+
+### Serie por producto
+
+`GET /reportes/productos/serie?desde&hasta&agrupar=semana|dia|mes` (admin y ventas; por defecto semana): `{ productos: [{ productoId, nombre, unidad }], serie: [{ periodo, desde, hasta, cantidades: { [productoId]: milésimas } }] }`, con todos los períodos del rango (ceros incluidos) y los productos inactivos que vendieron en él.

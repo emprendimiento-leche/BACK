@@ -5,6 +5,8 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { AppEnv } from '../env.ts';
 import { AppError } from '../lib/errors.ts';
 
+const RUTAS_PUBLICAS = '/api/v1/public/';
+
 const jwksPorDominio = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 function jwks(dominio: string) {
@@ -32,6 +34,8 @@ async function emailDeAccess(token: string, dominio: string, aud: string): Promi
 
 /** Identifica al usuario (Cloudflare Access) y lo carga desde la tabla `usuarios`. */
 export const auth = createMiddleware<AppEnv>(async (c, next) => {
+  // Rutas públicas (seguimiento): sin credenciales, tampoco en desarrollo.
+  if (c.req.path.startsWith(RUTAS_PUBLICAS)) return next();
   const token = c.req.header('Cf-Access-Jwt-Assertion');
   let email: string | undefined;
   if (token) {

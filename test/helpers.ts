@@ -10,6 +10,7 @@ export async function sembrar() {
   const db = env.DB;
   await db.batch([
     ...[
+      'auditoria',
       'pagos',
       'pedido_item_lotes',
       'pedido_items',
@@ -29,7 +30,7 @@ export async function sembrar() {
       'usuarios',
     ].map((t) => db.prepare(`DELETE FROM ${t}`)),
     db.prepare(
-      "DELETE FROM sqlite_sequence WHERE name IN ('pagos','pedido_item_lotes','pedido_items','pedido_eventos','pedidos','cliente_direcciones','clientes','movimientos_inventario','lotes','compra_items','compras','producto_precios','productos','categorias','proveedores','usuarios')",
+      "DELETE FROM sqlite_sequence WHERE name IN ('pagos','pedido_item_lotes','pedido_items','pedido_eventos','pedidos','cliente_direcciones','clientes','movimientos_inventario','lotes','compra_items','compras','producto_precios','productos','categorias','proveedores','usuarios','auditoria')",
     ),
     db.prepare(
       "INSERT INTO usuarios (email, nombre, rol, activo) VALUES ('admin@leche.local','Admin','admin',1),('ventas@leche.local','Ventas','ventas',1),('bodega@leche.local','Bodega','bodega',0),('almacen@leche.local','Almacén','bodega',1)",

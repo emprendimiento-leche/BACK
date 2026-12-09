@@ -1,2 +1,7 @@
 ENVIRONMENT=development
 DEV_USER_EMAIL=admin@leche.local
+# Consulta de DNI/RUC. Sin token ni demo, el sistema solo busca clientes/proveedores existentes.
+# Token gratis en decolecta.com (en producción: wrangler secret put DOCUMENTO_API_TOKEN).
+# DOCUMENTO_API_TOKEN=
+# 'demo' devuelve datos ficticios; solo funciona con ENVIRONMENT=development.
+DOCUMENTO_API_MODO=demo

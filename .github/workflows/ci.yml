@@ -1,0 +1,76 @@
+# Requiere el secreto REPOS_TOKEN en este repo (Settings > Secrets and variables > Actions).
+# Es un fine-grained PAT con acceso de solo lectura a "Contents" sobre el repo
+# emprendimiento-leche/DB (se necesita porque los repos pueden ser privados y el
+# GITHUB_TOKEN por defecto solo da acceso al repo propio).
+# Crear en: GitHub > Settings > Developer settings > Personal access tokens >
+# Fine-grained tokens > Resource owner: emprendimiento-leche > Repository access:
+# solo DB > Permissions: Contents = Read-only.
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Rama del evento; los hermanos usan la misma si existe, si no, develop.
+  EVENT_BRANCH: ${{ github.head_ref || github.ref_name }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Los repos hermanos deben quedar en carpetas hermanas (../DB).
+      - uses: actions/checkout@v4
+        with:
+          path: BACK
+
+      - name: Elegir rama del hermano DB
+        id: sibling
+        env:
+          REPOS_TOKEN: ${{ secrets.REPOS_TOKEN }}
+        run: |
+          url="https://x-access-token:${REPOS_TOKEN}@github.com/emprendimiento-leche/DB.git"
+          if git ls-remote --exit-code --heads "$url" "$EVENT_BRANCH" >/dev/null 2>&1; then
+            echo "db_ref=$EVENT_BRANCH" >> "$GITHUB_OUTPUT"
+          else
+            echo "db_ref=develop" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          repository: emprendimiento-leche/DB
+          ref: ${{ steps.sibling.outputs.db_ref }}
+          token: ${{ secrets.REPOS_TOKEN }}
+          path: DB
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            DB/package-lock.json
+            BACK/package-lock.json
+
+      - run: npm ci
+        working-directory: DB
+      - run: npm ci
+        working-directory: BACK
+
+      - run: npm run typecheck
+        working-directory: BACK
+      - run: npm run lint
+        working-directory: BACK
+      - run: npm test
+        working-directory: BACK
+      - run: npm run build:types
+        working-directory: BACK

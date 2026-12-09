@@ -3,7 +3,6 @@ import { eq, inArray } from 'drizzle-orm';
 import {
   type CambioEstadoInput,
   esCantidadValida,
-  formatCantidad,
   hoyLima,
   importe,
   type PedidoCreate,
@@ -16,11 +15,11 @@ import {
   siguientesEstadosPara,
   sumarDias,
   UNIDAD_INFO,
-  type Unidad,
   type VentaMostradorCreate,
 } from '../../contract/index.ts';
 import type { AuthUser, Db } from '../../env.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
+import { resumenDeItems } from '../../lib/resumen.ts';
 import * as pagosRepo from '../pagos/repo.ts';
 import { asignarFEFO } from './fefo.ts';
 import * as repo from './repo.ts';
@@ -34,12 +33,12 @@ const inicioDiaUtc = (fecha: string) => `${fecha}T05:00:00.000Z`;
 type FilaTarjeta = Awaited<ReturnType<typeof repo.listar>>[number];
 
 function tarjeta(f: FilaTarjeta, rol: Rol) {
-  const lineas = JSON.parse(f.items) as { n: string; u: Unidad; c: number }[];
+  const { count, resumen } = resumenDeItems(f.items);
   const { items: _items, ...resto } = f;
   return {
     ...resto,
-    itemsCount: lineas.length,
-    resumen: lineas.map((l) => `${formatCantidad(l.c, l.u)} ${l.n}`).join(' · '),
+    itemsCount: count,
+    resumen,
     saldo: saldo(f.total, f.totalPagado),
     siguientes: siguientesEstadosPara(rol, f.tipo, f.estado as never),
   };
@@ -92,6 +91,7 @@ export async function obtener(db: Db, id: number, user: AuthUser) {
     ...p,
     ...margen,
     saldo: saldo(p.total, p.totalPagado),
+    enlaceSeguimiento: `/seguimiento/${p.tokenSeguimiento}`,
     pagos,
     items: items.map((i) => ({
       ...i,

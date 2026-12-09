@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { MILESIMAS } from './cantidades.ts';
 import {
-  DIAS_POR_VENCER,
   ESTADOS_COMPRA,
   ESTADOS_LOTE,
   ESTADOS_PAGO,
@@ -193,7 +192,8 @@ export const compraListQuery = z.object({
 export const loteListQuery = z.object({
   productoId: idQuery.optional(),
   estado: z.enum(ESTADOS_LOTE).optional(),
-  dias: z.coerce.number().int().min(0).max(365).default(DIAS_POR_VENCER),
+  // Sin default: lo resuelve el servicio con la configuración (`dias_por_vencer`).
+  dias: z.coerce.number().int().min(0).max(365).optional(),
   conStock: z
     .enum(['true', 'false'])
     .default('true')
@@ -205,7 +205,8 @@ export const stockQuery = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
-  dias: z.coerce.number().int().min(0).max(365).default(DIAS_POR_VENCER),
+  // Sin default: lo resuelve el servicio con la configuración (`dias_por_vencer`).
+  dias: z.coerce.number().int().min(0).max(365).optional(),
 });
 
 export const kardexQuery = z.object({ limit: limitQuery, cursor: cursorQuery });
